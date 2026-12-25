@@ -1,0 +1,300 @@
+package com.example.doujincheck
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.doujincheck.db.DatabaseManager
+import com.example.doujincheck.db.DoujinDocument
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+private const val TAG = "DataEntry"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DataEntry(
+    onNavigateBack: () -> Unit,
+    onNavigateHome: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val bitmap = PhotoBuffer.croppedBitmap ?: PhotoBuffer.capturedBitmap
+    val vector = PhotoBuffer.embedding
+
+    var title by remember { mutableStateOf(PhotoBuffer.imageTitle.orEmpty()) }
+    var genreInput by remember { mutableStateOf("") }
+    var artistInput by remember { mutableStateOf("") }
+    var parodyInput by remember { mutableStateOf("") }
+
+    var isSaving by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = !isSaving) {
+        onNavigateBack()
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Data Entry") },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onNavigateBack,
+                        enabled = !isSaving
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            if (bitmap != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "Cropped Image",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp)),
+                        contentScale = ContentScale.Fit
+                    )
+                }
+            }
+
+            if (vector != null) {
+                Text(
+                    text = "Embedding vector ready (${vector.size} dimensions)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "Warning: No embedding vector found for this image.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Title") },
+                singleLine = true,
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = genreInput,
+                onValueChange = { genreInput = it },
+                label = { Text("Genre") },
+                placeholder = { Text("Comma-separated tags") },
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = artistInput,
+                onValueChange = { artistInput = it },
+                label = { Text("Artist") },
+                placeholder = { Text("Comma-separated artists") },
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = parodyInput,
+                onValueChange = { parodyInput = it },
+                label = { Text("Parody") },
+                placeholder = { Text("Comma-separated series") },
+                enabled = !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            errorMessage?.let { message ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        PhotoBuffer.clear()
+                        onNavigateHome()
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Home")
+                }
+
+                Button(
+                    onClick = {
+                        if (isSaving) return@Button
+                        isSaving = true
+                        errorMessage = null
+
+                        val documentTitle = title.trim()
+                        val genreList = parseTagList(genreInput)
+                        val artistList = parseTagList(artistInput)
+                        val parodyList = parseTagList(parodyInput)
+                        val vectorCopy = vector?.copyOf()
+
+                        coroutineScope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val imagePath = if (bitmap != null) {
+                                        saveBitmapToGallery(context.applicationContext, bitmap, documentTitle)
+                                    } else {
+                                        ""
+                                    }
+
+                                    val document = DoujinDocument(
+                                        title = documentTitle,
+                                        imageLink = imagePath,
+                                        vector = vectorCopy,
+                                        genre = genreList,
+                                        artist = artistList,
+                                        parody = parodyList
+                                    )
+                                    DatabaseManager.doujinBox.put(document)
+                                }
+                                PhotoBuffer.clear()
+                                onNavigateHome()
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed to save DoujinDocument", e)
+                                errorMessage = e.localizedMessage ?: "Failed to save entry."
+                                isSaving = false
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Saving...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Save Entry")
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun parseTagList(raw: String): List<String> {
+    return raw.split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+}
+
+internal fun sanitizeFileName(raw: String): String {
+    return raw.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+        .trim()
+        .trimEnd('.')
+}
+
+private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, title: String): String {
+    val galleryFolder = File(context.filesDir, "pictures").apply {
+        if (!exists()) {
+            mkdirs()
+        }
+    }
+    val baseName = sanitizeFileName(title).ifEmpty { "doujin_${System.currentTimeMillis()}" }
+    var file = File(galleryFolder, "$baseName.jpg")
+    var suffix = 1
+    while (file.exists()) {
+        file = File(galleryFolder, "${baseName}_$suffix.jpg")
+        suffix++
+    }
+    FileOutputStream(file).use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+    }
+    return file.absolutePath
+}
