@@ -7,6 +7,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -24,12 +28,22 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import kotlinx.coroutines.delay
 import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
+
+private const val MIN_BOX_SIZE_PX = 50f
+private val DETECTION_RESUME_DELAY = 100.milliseconds
 
 private enum class DragHandle {
     NONE, TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, CENTER
@@ -42,6 +56,9 @@ fun ImageConfirm(
     onNavigateImageCheck: () -> Unit = {}
 ) {
     val bitmap = PhotoBuffer.capturedBitmap
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val handleBack = {
         PhotoBuffer.clear()
@@ -80,6 +97,10 @@ fun ImageConfirm(
         return
     }
 
+    val minBoxSize = remember(bitmap) {
+        minOf(MIN_BOX_SIZE_PX, bitmap.width.toFloat(), bitmap.height.toFloat()).coerceAtLeast(1f)
+    }
+
     // Crop box in bitmap pixel coordinates (0..bitmap.width, 0..bitmap.height)
     var cropRect by remember(bitmap) {
         mutableStateOf(
@@ -92,106 +113,413 @@ fun ImageConfirm(
         )
     }
 
-    var isDetecting by remember(bitmap) { mutableStateOf(true) }
+    // Text states for the 4 edges (shared by the 4 corner X/Y fields)
+    var leftText by remember(bitmap) { mutableStateOf(cropRect.left.roundToInt().toString()) }
+    var topText by remember(bitmap) { mutableStateOf(cropRect.top.roundToInt().toString()) }
+    var rightText by remember(bitmap) { mutableStateOf(cropRect.right.roundToInt().toString()) }
+    var bottomText by remember(bitmap) { mutableStateOf(cropRect.bottom.roundToInt().toString()) }
 
-    // Run ML Kit Object Detection to locate book
-    LaunchedEffect(bitmap) {
+    fun syncTextFromRect(rect: RectF) {
+        leftText = rect.left.roundToInt().toString()
+        topText = rect.top.roundToInt().toString()
+        rightText = rect.right.roundToInt().toString()
+        bottomText = rect.bottom.roundToInt().toString()
+    }
+
+    fun applyClampedTextToRect(): RectF {
+        val rawLeft = leftText.toFloatOrNull() ?: cropRect.left
+        val rawTop = topText.toFloatOrNull() ?: cropRect.top
+        val rawRight = rightText.toFloatOrNull() ?: cropRect.right
+        val rawBottom = bottomText.toFloatOrNull() ?: cropRect.bottom
+
+        val maxW = bitmap.width.toFloat()
+        val maxH = bitmap.height.toFloat()
+
+        val clampedLeft = rawLeft.coerceIn(0f, (maxW - minBoxSize).coerceAtLeast(0f))
+        val clampedRight = rawRight.coerceIn((clampedLeft + minBoxSize).coerceAtMost(maxW), maxW)
+        val clampedTop = rawTop.coerceIn(0f, (maxH - minBoxSize).coerceAtLeast(0f))
+        val clampedBottom = rawBottom.coerceIn((clampedTop + minBoxSize).coerceAtMost(maxH), maxH)
+
+        val updated = RectF(clampedLeft, clampedTop, clampedRight, clampedBottom)
+        cropRect = updated
+        syncTextFromRect(updated)
+        return updated
+    }
+
+    var isDetecting by remember(bitmap) { mutableStateOf(false) }
+    var isManipulating by remember(bitmap) { mutableStateOf(false) }
+    var hasUserManipulated by remember(bitmap) { mutableStateOf(false) }
+    var isDetectionEnabled by remember(bitmap) { mutableStateOf(true) }
+
+    // Disable detectBookBoundingBox during manipulation and for 0.1s after manipulation stops
+    LaunchedEffect(bitmap, isManipulating, isImeVisible) {
+        if (isManipulating || isImeVisible) {
+            isDetectionEnabled = false
+            isDetecting = false
+        } else {
+            delay(DETECTION_RESUME_DELAY)
+            isDetectionEnabled = true
+        }
+    }
+
+    // Run ML Kit Object Detection once when enabled and user has not manually adjusted the box
+    LaunchedEffect(bitmap, isDetectionEnabled) {
+        if (!isDetectionEnabled || hasUserManipulated) return@LaunchedEffect
         isDetecting = true
         detectBookBoundingBox(bitmap) { detectedRect ->
-            cropRect = detectedRect
+            if (isDetectionEnabled && !hasUserManipulated && !isManipulating) {
+                cropRect = detectedRect
+                syncTextFromRect(detectedRect)
+            }
             isDetecting = false
         }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Crop & Confirm Book") },
-                navigationIcon = {
-                    IconButton(onClick = handleBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
+            if (!isImeVisible) {
+                TopAppBar(
+                    title = { Text("Crop & Confirm Book") },
+                    navigationIcon = {
+                        IconButton(onClick = handleBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
                     }
-                }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    // Crop image using current cropRect
-                    val left = cropRect.left.toInt().coerceIn(0, bitmap.width - 1)
-                    val top = cropRect.top.toInt().coerceIn(0, bitmap.height - 1)
-                    val width = cropRect.width().toInt().coerceIn(1, bitmap.width - left)
-                    val height = cropRect.height().toInt().coerceIn(1, bitmap.height - top)
-
-                    try {
-                        val cropped = Bitmap.createBitmap(bitmap, left, top, width, height)
-                        PhotoBuffer.croppedBitmap = cropped
-                        PhotoBuffer.capturedBitmap = cropped
-                        onNavigateImageCheck()
-                    } catch (e: Exception) {
-                        Log.e("ImageConfirm", "Error cropping bitmap", e)
-                    }
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Confirm Crop"
                 )
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.Center
+                .padding(innerPadding)
+                .imePadding()
         ) {
-            ImageCropOverlay(
-                bitmap = bitmap,
-                cropRect = cropRect,
-                onCropRectChanged = { newRect -> cropRect = newRect }
-            )
-
-            if (isDetecting) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.6f),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.padding(16.dp)
+            if (!isImeVisible) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    ImageCropOverlay(
+                        bitmap = bitmap,
+                        cropRect = cropRect,
+                        minBoxSizePx = minBoxSize,
+                        onManipulationChanged = { manipulating ->
+                            isManipulating = manipulating
+                            if (manipulating) {
+                                hasUserManipulated = true
+                                isDetectionEnabled = false
+                                isDetecting = false
+                            }
+                        },
+                        onCropRectChanged = { newRect ->
+                            cropRect = newRect
+                            syncTextFromRect(newRect)
+                        }
+                    )
+
+                    if (isDetecting) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = "Detecting book...",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                        }
+                    }
+
+                    FloatingActionButton(
+                        onClick = {
+                            val finalRect = applyClampedTextToRect()
+                            val left = finalRect.left.toInt().coerceIn(0, bitmap.width - 1)
+                            val top = finalRect.top.toInt().coerceIn(0, bitmap.height - 1)
+                            val width = finalRect.width().toInt().coerceIn(1, bitmap.width - left)
+                            val height = finalRect.height().toInt().coerceIn(1, bitmap.height - top)
+
+                            try {
+                                val cropped = Bitmap.createBitmap(bitmap, left, top, width, height)
+                                PhotoBuffer.croppedBitmap = cropped
+                                PhotoBuffer.capturedBitmap = cropped
+                                onNavigateImageCheck()
+                            } catch (e: Exception) {
+                                Log.e("ImageConfirm", "Error cropping bitmap", e)
+                            }
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp)
                     ) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Detecting book...",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Confirm Crop"
                         )
                     }
                 }
+            }
+
+            CornerCoordinatesPanel(
+                imageWidth = bitmap.width,
+                imageHeight = bitmap.height,
+                leftText = leftText,
+                topText = topText,
+                rightText = rightText,
+                bottomText = bottomText,
+                showDoneButton = isImeVisible,
+                onLeftChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    leftText = filtered
+                    hasUserManipulated = true
+                    isDetectionEnabled = false
+                    val value = filtered.toFloatOrNull()
+                    if (value != null && value >= 0f && value <= cropRect.right - minBoxSize) {
+                        cropRect = RectF(value, cropRect.top, cropRect.right, cropRect.bottom)
+                    }
+                },
+                onTopChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    topText = filtered
+                    hasUserManipulated = true
+                    isDetectionEnabled = false
+                    val value = filtered.toFloatOrNull()
+                    if (value != null && value >= 0f && value <= cropRect.bottom - minBoxSize) {
+                        cropRect = RectF(cropRect.left, value, cropRect.right, cropRect.bottom)
+                    }
+                },
+                onRightChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    rightText = filtered
+                    hasUserManipulated = true
+                    isDetectionEnabled = false
+                    val value = filtered.toFloatOrNull()
+                    if (value != null && value <= bitmap.width.toFloat() && value >= cropRect.left + minBoxSize) {
+                        cropRect = RectF(cropRect.left, cropRect.top, value, cropRect.bottom)
+                    }
+                },
+                onBottomChange = { raw ->
+                    val filtered = raw.filter { it.isDigit() }
+                    bottomText = filtered
+                    hasUserManipulated = true
+                    isDetectionEnabled = false
+                    val value = filtered.toFloatOrNull()
+                    if (value != null && value <= bitmap.height.toFloat() && value >= cropRect.top + minBoxSize) {
+                        cropRect = RectF(cropRect.left, cropRect.top, cropRect.right, value)
+                    }
+                },
+                onDone = {
+                    applyClampedTextToRect()
+                    focusManager.clearFocus()
+                },
+                modifier = if (isImeVisible) {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CornerCoordinatesPanel(
+    imageWidth: Int,
+    imageHeight: Int,
+    leftText: String,
+    topText: String,
+    rightText: String,
+    bottomText: String,
+    showDoneButton: Boolean,
+    onLeftChange: (String) -> Unit,
+    onTopChange: (String) -> Unit,
+    onRightChange: (String) -> Unit,
+    onBottomChange: (String) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Corner Coordinates (px)",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        text = "Image size: $imageWidth × $imageHeight px",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (showDoneButton) {
+                    Button(onClick = onDone) {
+                        Text("Done")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CornerInputGroup(
+                    label = "Top-Left",
+                    xValue = leftText,
+                    yValue = topText,
+                    onXChange = onLeftChange,
+                    onYChange = onTopChange,
+                    onDone = onDone,
+                    modifier = Modifier.weight(1f)
+                )
+                CornerInputGroup(
+                    label = "Top-Right",
+                    xValue = rightText,
+                    yValue = topText,
+                    onXChange = onRightChange,
+                    onYChange = onTopChange,
+                    onDone = onDone,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CornerInputGroup(
+                    label = "Bottom-Left",
+                    xValue = leftText,
+                    yValue = bottomText,
+                    onXChange = onLeftChange,
+                    onYChange = onBottomChange,
+                    onDone = onDone,
+                    modifier = Modifier.weight(1f)
+                )
+                CornerInputGroup(
+                    label = "Bottom-Right",
+                    xValue = rightText,
+                    yValue = bottomText,
+                    onXChange = onRightChange,
+                    onYChange = onBottomChange,
+                    onDone = onDone,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }
 }
 
 @Composable
+private fun CornerInputGroup(
+    label: String,
+    xValue: String,
+    yValue: String,
+    onXChange: (String) -> Unit,
+    onYChange: (String) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PxField(
+                label = "X",
+                value = xValue,
+                onValueChange = onXChange,
+                onDone = onDone,
+                modifier = Modifier.weight(1f)
+            )
+            PxField(
+                label = "Y",
+                value = yValue,
+                onValueChange = onYChange,
+                onDone = onDone,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PxField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        textStyle = MaterialTheme.typography.bodyMedium,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Number,
+            imeAction = ImeAction.Done
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone() }),
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun ImageCropOverlay(
     bitmap: Bitmap,
     cropRect: RectF,
+    minBoxSizePx: Float,
+    onManipulationChanged: (Boolean) -> Unit,
     onCropRectChanged: (RectF) -> Unit
 ) {
     val handleRadiusPx = with(LocalDensity.current) { 20.dp.toPx() }
-    val minBoxSizePx = 50f
+    val currentCropRect by rememberUpdatedState(cropRect)
+    val currentMinBoxSizePx by rememberUpdatedState(minBoxSizePx)
+    val currentOnManipulationChanged by rememberUpdatedState(onManipulationChanged)
+    val currentOnCropRectChanged by rememberUpdatedState(onCropRectChanged)
 
     var activeHandle by remember { mutableStateOf(DragHandle.NONE) }
 
@@ -210,6 +538,10 @@ private fun ImageCropOverlay(
         val offsetX = (containerWidth - displayedWidth) / 2f
         val offsetY = (containerHeight - displayedHeight) / 2f
 
+        val currentScale by rememberUpdatedState(scale)
+        val currentOffsetX by rememberUpdatedState(offsetX)
+        val currentOffsetY by rememberUpdatedState(offsetY)
+
         // Convert bitmap pixel rect to canvas rect
         val screenLeft = offsetX + cropRect.left * scale
         val screenTop = offsetY + cropRect.top * scale
@@ -221,17 +553,26 @@ private fun ImageCropOverlay(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(cropRect, scale, offsetX, offsetY) {
+                .pointerInput(bitmap) {
                     detectDragGestures(
                         onDragStart = { touchOffset ->
+                            val rect = currentCropRect
+                            val s = currentScale
+                            val ox = currentOffsetX
+                            val oy = currentOffsetY
+
+                            val leftPx = ox + rect.left * s
+                            val topPx = oy + rect.top * s
+                            val rightPx = ox + rect.right * s
+                            val bottomPx = oy + rect.bottom * s
+
                             val touchX = touchOffset.x
                             val touchY = touchOffset.y
 
-                            // Check distance to 4 corners
-                            val distTL = hypot(touchX - screenLeft, touchY - screenTop)
-                            val distTR = hypot(touchX - screenRight, touchY - screenTop)
-                            val distBL = hypot(touchX - screenLeft, touchY - screenBottom)
-                            val distBR = hypot(touchX - screenRight, touchY - screenBottom)
+                            val distTL = hypot(touchX - leftPx, touchY - topPx)
+                            val distTR = hypot(touchX - rightPx, touchY - topPx)
+                            val distBL = hypot(touchX - leftPx, touchY - bottomPx)
+                            val distBR = hypot(touchX - rightPx, touchY - bottomPx)
 
                             val touchThreshold = handleRadiusPx * 2.5f
 
@@ -240,43 +581,57 @@ private fun ImageCropOverlay(
                                 distTR <= touchThreshold -> DragHandle.TOP_RIGHT
                                 distBL <= touchThreshold -> DragHandle.BOTTOM_LEFT
                                 distBR <= touchThreshold -> DragHandle.BOTTOM_RIGHT
-                                touchX in screenLeft..screenRight && touchY in screenTop..screenBottom -> DragHandle.CENTER
+                                touchX in leftPx..rightPx && touchY in topPx..bottomPx -> DragHandle.CENTER
                                 else -> DragHandle.NONE
+                            }
+
+                            if (activeHandle != DragHandle.NONE) {
+                                currentOnManipulationChanged(true)
                             }
                         },
                         onDragEnd = {
+                            if (activeHandle != DragHandle.NONE) {
+                                currentOnManipulationChanged(false)
+                            }
                             activeHandle = DragHandle.NONE
                         },
                         onDragCancel = {
+                            if (activeHandle != DragHandle.NONE) {
+                                currentOnManipulationChanged(false)
+                            }
                             activeHandle = DragHandle.NONE
                         },
                         onDrag = { _, dragAmount ->
                             if (activeHandle == DragHandle.NONE) return@detectDragGestures
 
-                            val dxInBitmap = dragAmount.x / scale
-                            val dyInBitmap = dragAmount.y / scale
+                            val s = currentScale
+                            val minSize = currentMinBoxSizePx
+                            val rect = currentCropRect
 
-                            var left = cropRect.left
-                            var top = cropRect.top
-                            var right = cropRect.right
-                            var bottom = cropRect.bottom
+                            val dxInBitmap = dragAmount.x / s
+                            val dyInBitmap = dragAmount.y / s
+
+                            var left = rect.left
+                            var top = rect.top
+                            var right = rect.right
+                            var bottom = rect.bottom
 
                             when (activeHandle) {
                                 DragHandle.TOP_LEFT -> {
-                                    left = (left + dxInBitmap).coerceIn(0f, right - minBoxSizePx)
-                                    top = (top + dyInBitmap).coerceIn(0f, bottom - minBoxSizePx)
+                                    left = (left + dxInBitmap).coerceIn(0f, right - minSize)
+                                    top = (top + dyInBitmap).coerceIn(0f, bottom - minSize)
                                 }
                                 DragHandle.TOP_RIGHT -> {
-                                    right = (right + dxInBitmap).coerceIn(left + minBoxSizePx, bitmap.width.toFloat())
-                                    top = (top + dyInBitmap).coerceIn(0f, bottom - minBoxSizePx)
+                                    right = (right + dxInBitmap).coerceIn(left + minSize, bitmap.width.toFloat())
+                                    top = (top + dyInBitmap).coerceIn(0f, bottom - minSize)
                                 }
                                 DragHandle.BOTTOM_LEFT -> {
-                                    left = (left + dxInBitmap).coerceIn(0f, right - minBoxSizePx)
-                                    bottom = (bottom + dyInBitmap).coerceIn(top + minBoxSizePx, bitmap.height.toFloat())
+                                    left = (left + dxInBitmap).coerceIn(0f, right - minSize)
+                                    bottom = (bottom + dyInBitmap).coerceIn(top + minSize, bitmap.height.toFloat())
                                 }
                                 DragHandle.BOTTOM_RIGHT -> {
-                                    right = (right + dxInBitmap).coerceIn(left + minBoxSizePx, bitmap.width.toFloat())
-                                    bottom = (bottom + dyInBitmap).coerceIn(top + minBoxSizePx, bitmap.height.toFloat())
+                                    right = (right + dxInBitmap).coerceIn(left + minSize, bitmap.width.toFloat())
+                                    bottom = (bottom + dyInBitmap).coerceIn(top + minSize, bitmap.height.toFloat())
                                 }
                                 DragHandle.CENTER -> {
                                     val width = right - left
@@ -296,7 +651,7 @@ private fun ImageCropOverlay(
                                 DragHandle.NONE -> {}
                             }
 
-                            onCropRectChanged(RectF(left, top, right, bottom))
+                            currentOnCropRectChanged(RectF(left, top, right, bottom))
                         }
                     )
                 }
@@ -304,7 +659,7 @@ private fun ImageCropOverlay(
             // Draw original bitmap
             drawImage(
                 image = imageBitmap,
-                dstOffset = androidx.compose.ui.unit.IntOffset(offsetX.toInt(), offsetY.toInt()),
+                dstOffset = IntOffset(offsetX.toInt(), offsetY.toInt()),
                 dstSize = IntSize(displayedWidth.toInt(), displayedHeight.toInt())
             )
 
@@ -423,6 +778,9 @@ private fun detectBookBoundingBox(bitmap: Bitmap, onResult: (RectF) -> Unit) {
                         bitmap.height * 0.9f
                     )
                 )
+            }
+            .addOnCompleteListener {
+                detector.close()
             }
     } catch (e: Exception) {
         Log.e("ImageConfirm", "Error setting up ML Kit Object Detector", e)

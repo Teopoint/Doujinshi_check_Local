@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Save
@@ -21,8 +22,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.doujincheck.db.DatabaseManager
+import com.example.doujincheck.db.DoujinDocument
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -33,6 +40,11 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 private const val TAG = "Settings"
+
+private data class VerificationResult(
+    val entriesWithoutImage: List<DoujinDocument>,
+    val orphanImages: List<File>
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,7 +65,14 @@ fun Settings(
 
     var isExportingDatabase by remember { mutableStateOf(false) }
     var isExportingImages by remember { mutableStateOf(false) }
-    val isExporting = isExportingDatabase || isExportingImages
+    var isVerifying by remember { mutableStateOf(false) }
+    var isCleaningUp by remember { mutableStateOf(false) }
+    var verifyCheckedCount by remember { mutableIntStateOf(0) }
+    var verifyTotalCount by remember { mutableIntStateOf(0) }
+    var verifyJob by remember { mutableStateOf<Job?>(null) }
+    var verificationResult by remember { mutableStateOf<VerificationResult?>(null) }
+
+    val isBusy = isExportingDatabase || isExportingImages || isVerifying || isCleaningUp
 
     val exportDatabaseLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -99,7 +118,7 @@ fun Settings(
         }
     }
 
-    BackHandler(enabled = !isExporting) {
+    BackHandler(enabled = !isBusy) {
         onNavigateBack()
     }
 
@@ -110,7 +129,7 @@ fun Settings(
                 navigationIcon = {
                     IconButton(
                         onClick = onNavigateBack,
-                        enabled = !isExporting
+                        enabled = !isBusy
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -151,10 +170,9 @@ fun Settings(
                 isError = thresholdError != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                enabled = !isExporting,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             )
-
             OutlinedTextField(
                 value = maxNeighborsInput,
                 onValueChange = {
@@ -171,7 +189,7 @@ fun Settings(
                 isError = maxNeighborsError != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                enabled = !isExporting,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -191,7 +209,7 @@ fun Settings(
                 isError = maxDatabaseSizeError != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                enabled = !isExporting,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -208,7 +226,7 @@ fun Settings(
                         maxNeighborsError = null
                         maxDatabaseSizeError = null
                     },
-                    enabled = !isExporting,
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Reset Defaults")
@@ -245,7 +263,7 @@ fun Settings(
                             }
                         }
                     },
-                    enabled = !isExporting,
+                    enabled = !isBusy,
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
@@ -269,7 +287,7 @@ fun Settings(
                 onClick = {
                     exportDatabaseLauncher.launch("doujincheck_database_${System.currentTimeMillis()}.json")
                 },
-                enabled = !isExporting,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (isExportingDatabase) {
@@ -295,7 +313,7 @@ fun Settings(
                 onClick = {
                     exportImagesLauncher.launch("doujincheck_images_${System.currentTimeMillis()}.zip")
                 },
-                enabled = !isExporting,
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (isExportingImages) {
@@ -316,7 +334,317 @@ fun Settings(
                     Text("Export All Images (ZIP)")
                 }
             }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+            Text(
+                text = "Maintenance",
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            Button(
+                onClick = {
+                    if (isBusy) return@Button
+                    isVerifying = true
+                    verifyCheckedCount = 0
+                    verifyTotalCount = 0
+                    verificationResult = null
+
+                    verifyJob = coroutineScope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                verifyDatabaseAndImages(
+                                    context = context.applicationContext,
+                                    onTotalKnown = { total ->
+                                        verifyTotalCount = total
+                                    },
+                                    onProgress = { checked ->
+                                        verifyCheckedCount = checked
+                                    }
+                                )
+                            }
+                            isVerifying = false
+                            verifyJob = null
+                            if (result.entriesWithoutImage.isEmpty() && result.orphanImages.isEmpty()) {
+                                snackbarHostState.showSnackbar("All entries and images are valid.")
+                            } else {
+                                verificationResult = result
+                            }
+                        } catch (_: CancellationException) {
+                            isVerifying = false
+                            verifyJob = null
+                            snackbarHostState.showSnackbar("Verification cancelled.")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to verify database", e)
+                            isVerifying = false
+                            verifyJob = null
+                            snackbarHostState.showSnackbar(
+                                e.localizedMessage ?: "Failed to verify database."
+                            )
+                        }
+                    }
+                },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.FactCheck,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Verify Database & Images")
+            }
         }
+    }
+
+    if (isVerifying) {
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            ),
+            title = { Text("Verifying Database") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (verifyTotalCount > 0) {
+                        val progress = (verifyCheckedCount.toFloat() / verifyTotalCount.toFloat())
+                            .coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Text(
+                        text = "$verifyCheckedCount / $verifyTotalCount entries checked",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        verifyJob?.cancel()
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val pendingResult = verificationResult
+    if (pendingResult != null) {
+        val missingCount = pendingResult.entriesWithoutImage.size
+        val orphanCount = pendingResult.orphanImages.size
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!isCleaningUp) {
+                    verificationResult = null
+                }
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = !isCleaningUp,
+                dismissOnClickOutside = !isCleaningUp
+            ),
+            title = { Text("Verification Issues Found") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (missingCount > 0) {
+                        Text(
+                            text = "$missingCount database ${if (missingCount == 1) "entry has" else "entries have"} no image file:",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        pendingResult.entriesWithoutImage.take(10).forEach { doc ->
+                            val label = doc.title.ifBlank { "Entry #${doc.id}" }
+                            Text(
+                                text = "• $label",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (missingCount > 10) {
+                            Text(
+                                text = "• ...and ${missingCount - 10} more",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (orphanCount > 0) {
+                        if (missingCount > 0) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                        Text(
+                            text = "$orphanCount image ${if (orphanCount == 1) "file has" else "files have"} no database entry:",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        pendingResult.orphanImages.take(10).forEach { file ->
+                            Text(
+                                text = "• ${file.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (orphanCount > 10) {
+                            Text(
+                                text = "• ...and ${orphanCount - 10} more",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Do you want to delete them?",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isCleaningUp) return@Button
+                        isCleaningUp = true
+                        coroutineScope.launch {
+                            try {
+                                val (deletedEntries, deletedImages) = withContext(Dispatchers.IO) {
+                                    var removedDocs = 0
+                                    if (pendingResult.entriesWithoutImage.isNotEmpty()) {
+                                        val ids = pendingResult.entriesWithoutImage.map { it.id }
+                                        DatabaseManager.doujinBox.removeByIds(ids)
+                                        removedDocs = ids.size
+                                    }
+
+                                    var removedFiles = 0
+                                    for (file in pendingResult.orphanImages) {
+                                        if (!file.exists() || file.delete()) {
+                                            removedFiles++
+                                        }
+                                    }
+                                    removedDocs to removedFiles
+                                }
+                                verificationResult = null
+                                snackbarHostState.showSnackbar(
+                                    "Deleted $deletedEntries entries and $deletedImages images."
+                                )
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed to delete invalid entries/images", e)
+                                snackbarHostState.showSnackbar(
+                                    e.localizedMessage ?: "Failed to clean up."
+                                )
+                            } finally {
+                                isCleaningUp = false
+                            }
+                        }
+                    },
+                    enabled = !isCleaningUp,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    if (isCleaningUp) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onError
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Deleting...")
+                    } else {
+                        Text("Delete")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { verificationResult = null },
+                    enabled = !isCleaningUp
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private suspend fun verifyDatabaseAndImages(
+    context: Context,
+    onTotalKnown: suspend (Int) -> Unit,
+    onProgress: suspend (Int) -> Unit
+): VerificationResult {
+    val documents = DatabaseManager.doujinBox.all
+    val total = documents.size
+    withContext(Dispatchers.Main) {
+        onTotalKnown(total)
+        onProgress(0)
+    }
+
+    val entriesWithoutImage = mutableListOf<DoujinDocument>()
+    val linkedPaths = HashSet<String>(documents.size)
+    val updateStep = if (total > 200) maxOf(1, total / 100) else 1
+
+    for ((index, doc) in documents.withIndex()) {
+        currentCoroutineContext().ensureActive()
+        val link = doc.imageLink
+        val imageFile = if (link.isNotBlank()) File(link) else null
+        if (imageFile == null || !imageFile.isFile) {
+            entriesWithoutImage.add(doc)
+        } else {
+            linkedPaths.add(normalizedPath(imageFile))
+        }
+
+        val checked = index + 1
+        if (checked % updateStep == 0 || checked == total) {
+            withContext(Dispatchers.Main) {
+                onProgress(checked)
+            }
+        }
+    }
+
+    currentCoroutineContext().ensureActive()
+    val galleryFolder = File(context.filesDir, "pictures")
+    val validExtensions = setOf("jpg", "jpeg", "png", "webp")
+    val imageFiles = galleryFolder.listFiles { file ->
+        file.isFile && file.extension.lowercase() in validExtensions
+    }?.toList().orEmpty()
+
+    val orphanImages = mutableListOf<File>()
+    for (file in imageFiles) {
+        currentCoroutineContext().ensureActive()
+        if (normalizedPath(file) !in linkedPaths) {
+            orphanImages.add(file)
+        }
+    }
+
+    return VerificationResult(
+        entriesWithoutImage = entriesWithoutImage,
+        orphanImages = orphanImages
+    )
+}
+
+private fun normalizedPath(file: File): String {
+    return try {
+        file.canonicalPath
+    } catch (_: Exception) {
+        file.absolutePath
     }
 }
 

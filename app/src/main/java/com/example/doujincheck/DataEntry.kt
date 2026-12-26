@@ -31,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Normalizer
 
 private const val TAG = "DataEntry"
 
@@ -132,7 +133,7 @@ fun DataEntry(
                 value = genreInput,
                 onValueChange = { genreInput = it },
                 label = { Text("Genre") },
-                placeholder = { Text("Comma-separated tags") },
+                placeholder = { Text("Separate with , 、 or ，") },
                 enabled = !isSaving,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -141,7 +142,7 @@ fun DataEntry(
                 value = artistInput,
                 onValueChange = { artistInput = it },
                 label = { Text("Artist") },
-                placeholder = { Text("Comma-separated artists") },
+                placeholder = { Text("Separate with , 、 or ，") },
                 enabled = !isSaving,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -150,7 +151,7 @@ fun DataEntry(
                 value = parodyInput,
                 onValueChange = { parodyInput = it },
                 label = { Text("Parody") },
-                placeholder = { Text("Comma-separated series") },
+                placeholder = { Text("Separate with , 、 or ，") },
                 enabled = !isSaving,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -208,7 +209,7 @@ fun DataEntry(
                         isSaving = true
                         errorMessage = null
 
-                        val documentTitle = title.trim()
+                        val documentTitle = normalizeUnicodeText(title)
                         val genreList = parseTagList(genreInput)
                         val artistList = parseTagList(artistInput)
                         val parodyList = parseTagList(parodyInput)
@@ -268,16 +269,42 @@ fun DataEntry(
     }
 }
 
+internal fun normalizeUnicodeText(raw: String): String {
+    return Normalizer.normalize(raw.trim(), Normalizer.Form.NFC)
+}
+
 internal fun parseTagList(raw: String): List<String> {
-    return raw.split(",")
+    return Normalizer.normalize(raw, Normalizer.Form.NFC)
+        .split(',', '、', '，', '､')
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 }
 
-internal fun sanitizeFileName(raw: String): String {
-    return raw.replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
+internal fun sanitizeFileName(raw: String, maxUtf8Bytes: Int = 200): String {
+    val sanitized = normalizeUnicodeText(raw)
+        .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
         .trim()
         .trimEnd('.')
+    return truncateToUtf8Bytes(sanitized, maxUtf8Bytes).trimEnd('.')
+}
+
+private fun truncateToUtf8Bytes(input: String, maxBytes: Int): String {
+    val result = StringBuilder()
+    var bytesUsed = 0
+    var i = 0
+    while (i < input.length) {
+        val codePoint = input.codePointAt(i)
+        val charCount = Character.charCount(codePoint)
+        val chunk = input.substring(i, i + charCount)
+        val chunkBytes = chunk.toByteArray(Charsets.UTF_8).size
+        if (bytesUsed + chunkBytes > maxBytes) {
+            break
+        }
+        result.append(chunk)
+        bytesUsed += chunkBytes
+        i += charCount
+    }
+    return result.toString()
 }
 
 private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, title: String): String {

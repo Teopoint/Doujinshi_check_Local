@@ -3,6 +3,7 @@ package com.example.doujincheck
 import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +65,7 @@ fun Gallery(
     var editingFile by remember { mutableStateOf<File?>(null) }
     var editingDocument by remember { mutableStateOf<DoujinDocument?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var isDeleting by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(galleryFolder, refreshTrigger) {
@@ -224,20 +227,21 @@ fun Gallery(
         EditEntryDialog(
             document = currentDocument,
             isSaving = isSaving,
+            isDeleting = isDeleting,
             errorMessage = saveError,
             onDismiss = {
-                if (!isSaving) {
+                if (!isSaving && !isDeleting) {
                     editingDocument = null
                     editingFile = null
                     saveError = null
                 }
             },
             onSave = { newTitle, newGenre, newArtist, newParody ->
-                if (isSaving) return@EditEntryDialog
+                if (isSaving || isDeleting) return@EditEntryDialog
                 isSaving = true
                 saveError = null
 
-                val trimmedTitle = newTitle.trim()
+                val trimmedTitle = normalizeUnicodeText(newTitle)
                 val genreList = parseTagList(newGenre)
                 val artistList = parseTagList(newArtist)
                 val parodyList = parseTagList(newParody)
@@ -264,6 +268,31 @@ fun Gallery(
                         isSaving = false
                     }
                 }
+            },
+            onDelete = {
+                if (isSaving || isDeleting) return@EditEntryDialog
+                isDeleting = true
+                saveError = null
+
+                coroutineScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            if (currentFile.exists() && !currentFile.delete()) {
+                                throw IllegalStateException("Failed to delete image file: ${currentFile.name}")
+                            }
+                            DatabaseManager.doujinBox.remove(currentDocument.id)
+                        }
+                        isDeleting = false
+                        editingDocument = null
+                        editingFile = null
+                        refreshTrigger++
+                        snackbarHostState.showSnackbar("Entry deleted")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to delete entry", e)
+                        saveError = e.localizedMessage ?: "Failed to delete entry."
+                        isDeleting = false
+                    }
+                }
             }
         )
     }
@@ -277,14 +306,19 @@ fun Gallery(
 private fun EditEntryDialog(
     document: DoujinDocument,
     isSaving: Boolean,
+    isDeleting: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
-    onSave: (title: String, genre: String, artist: String, parody: String) -> Unit
+    onSave: (title: String, genre: String, artist: String, parody: String) -> Unit,
+    onDelete: () -> Unit
 ) {
     var title by remember(document.id) { mutableStateOf(document.title) }
     var genreInput by remember(document.id) { mutableStateOf(document.genre.joinToString(", ")) }
     var artistInput by remember(document.id) { mutableStateOf(document.artist.joinToString(", ")) }
     var parodyInput by remember(document.id) { mutableStateOf(document.parody.joinToString(", ")) }
+    var showDeleteConfirmation by remember(document.id) { mutableStateOf(false) }
+
+    val isBusy = isSaving || isDeleting
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -301,33 +335,60 @@ private fun EditEntryDialog(
                     onValueChange = { title = it },
                     label = { Text("Title") },
                     singleLine = true,
-                    enabled = !isSaving,
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = genreInput,
                     onValueChange = { genreInput = it },
                     label = { Text("Genre") },
-                    placeholder = { Text("Comma-separated tags") },
-                    enabled = !isSaving,
+                    placeholder = { Text("Separate with , 、 or ，") },
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = artistInput,
                     onValueChange = { artistInput = it },
                     label = { Text("Artist") },
-                    placeholder = { Text("Comma-separated artists") },
-                    enabled = !isSaving,
+                    placeholder = { Text("Separate with , 、 or ，") },
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = parodyInput,
                     onValueChange = { parodyInput = it },
                     label = { Text("Parody") },
-                    placeholder = { Text("Comma-separated series") },
-                    enabled = !isSaving,
+                    placeholder = { Text("Separate with , 、 or ，") },
+                    enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedButton(
+                    onClick = { showDeleteConfirmation = true },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Deleting...")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Delete Entry")
+                    }
+                }
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage,
@@ -340,7 +401,7 @@ private fun EditEntryDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(title, genreInput, artistInput, parodyInput) },
-                enabled = !isSaving
+                enabled = !isBusy
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(
@@ -358,12 +419,49 @@ private fun EditEntryDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !isSaving
+                enabled = !isBusy
             ) {
                 Text("Cancel")
             }
         }
     )
+
+    if (showDeleteConfirmation) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDeleting) showDeleteConfirmation = false
+            },
+            title = { Text("Delete Image?") },
+            text = {
+                Text(
+                    "This will permanently delete \"${document.title.ifBlank { "this entry" }}\" and its image file."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirmation = false
+                        onDelete()
+                    },
+                    enabled = !isDeleting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirmation = false },
+                    enabled = !isDeleting
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 private fun findDocumentForFile(file: File): DoujinDocument? {
