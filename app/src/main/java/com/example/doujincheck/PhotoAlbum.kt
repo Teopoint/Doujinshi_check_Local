@@ -8,7 +8,6 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -37,7 +36,7 @@ fun PhotoAlbum(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val pickMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
 
@@ -114,9 +113,7 @@ fun PhotoAlbum(
                 } else {
                     Button(
                         onClick = {
-                            pickMediaLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            pickMediaLauncher.launch(arrayOf("image/*"))
                         }
                     ) {
                         Icon(
@@ -171,7 +168,9 @@ private fun getImageDisplayName(context: Context, uri: Uri): String? {
                 if (index >= 0) {
                     val rawName = cursor.getString(index)?.trim()
                     if (!rawName.isNullOrEmpty()) {
-                        rawName.substringBeforeLast('.').ifBlank { rawName }
+                        normalizeUnicodeText(
+                            rawName.substringBeforeLast('.').ifBlank { rawName }
+                        )
                     } else {
                         null
                     }
