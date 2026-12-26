@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.*
@@ -59,7 +60,9 @@ private sealed interface ImageCheckState {
 fun ImageCheck(
     onNavigateBack: () -> Unit,
     onNavigateHome: () -> Unit,
-    onNavigateDataEntry: () -> Unit
+    onNavigateDataEntry: () -> Unit,
+    onNextBatchImage: () -> Unit = {},
+    onCancelBatch: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val bitmap = PhotoBuffer.croppedBitmap ?: PhotoBuffer.capturedBitmap
@@ -104,9 +107,14 @@ fun ImageCheck(
     }
 
     val handleBack = {
-        PhotoBuffer.croppedBitmap = null
-        PhotoBuffer.embedding = null
-        onNavigateBack()
+        if (PhotoBuffer.isBatchActive) {
+            PhotoBuffer.clearBatch()
+            onCancelBatch()
+        } else {
+            PhotoBuffer.croppedBitmap = null
+            PhotoBuffer.embedding = null
+            onNavigateBack()
+        }
     }
 
     BackHandler {
@@ -151,6 +159,40 @@ fun ImageCheck(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (PhotoBuffer.isBatchActive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Batch Check: Image ${PhotoBuffer.batchCurrentNumber} of ${PhotoBuffer.batchTotalCount}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                PhotoBuffer.clearBatch()
+                                onCancelBatch()
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Cancel Batch")
+                        }
+                    }
+                }
+            }
+
             // Split comparison view: cropped bitmap on the left, matched image on the right
             Row(
                 modifier = Modifier
@@ -213,7 +255,10 @@ fun ImageCheck(
                         distance = state.distance,
                         onIgnoreAndContinue = {
                             ignoredIds = ignoredIds + state.document.id
-                        }
+                        },
+                        onNextBatchImage = onNextBatchImage,
+                        onCancelBatch = onCancelBatch,
+                        onNavigateHome = onNavigateHome
                     )
                 }
 
@@ -222,18 +267,23 @@ fun ImageCheck(
                         closestDistance = state.closestDistance,
                         ignoredCount = ignoredIds.size,
                         onNavigateHome = {
-                            PhotoBuffer.clear()
+                            PhotoBuffer.clearBatch()
                             onNavigateHome()
                         },
                         onNavigateDataEntry = {
                             PhotoBuffer.embedding = embedding
                             onNavigateDataEntry()
-                        }
+                        },
+                        onNextBatchImage = onNextBatchImage,
+                        onCancelBatch = onCancelBatch
                     )
                 }
 
                 is ImageCheckState.Error -> {
-                    ErrorCard(message = state.message)
+                    ErrorCard(
+                        message = state.message,
+                        onCancelBatch = onCancelBatch
+                    )
                 }
             }
         }
@@ -375,7 +425,10 @@ private fun MatchImagePaneContent(state: ImageCheckState) {
 private fun MatchDetailsCard(
     document: DoujinDocument,
     distance: Double,
-    onIgnoreAndContinue: () -> Unit
+    onIgnoreAndContinue: () -> Unit,
+    onNextBatchImage: () -> Unit,
+    onCancelBatch: () -> Unit,
+    onNavigateHome: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -439,17 +492,62 @@ private fun MatchDetailsCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onIgnoreAndContinue,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Ignore & Continue Query")
+            if (PhotoBuffer.isBatchActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onIgnoreAndContinue,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Ignore Match")
+                    }
+
+                    if (PhotoBuffer.hasNextBatchItem) {
+                        Button(
+                            onClick = onNextBatchImage,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NavigateNext,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Next (${PhotoBuffer.batchCurrentNumber + 1}/${PhotoBuffer.batchTotalCount})")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                PhotoBuffer.clearBatch()
+                                onNavigateHome()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Finish Batch")
+                        }
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onIgnoreAndContinue,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Ignore & Continue Query")
+                }
             }
         }
     }
@@ -460,7 +558,9 @@ private fun NoMatchCard(
     closestDistance: Double?,
     ignoredCount: Int,
     onNavigateHome: () -> Unit,
-    onNavigateDataEntry: () -> Unit
+    onNavigateDataEntry: () -> Unit,
+    onNextBatchImage: () -> Unit,
+    onCancelBatch: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -502,34 +602,54 @@ private fun NoMatchCard(
                 }
             }
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onNavigateHome,
-                    modifier = Modifier.weight(1f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Home")
+                    OutlinedButton(
+                        onClick = onNavigateHome,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Home,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Home")
+                    }
+
+                    Button(
+                        onClick = onNavigateDataEntry,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Data Entry")
+                    }
                 }
 
-                Button(
-                    onClick = onNavigateDataEntry,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Data Entry")
+                if (PhotoBuffer.isBatchActive && PhotoBuffer.hasNextBatchItem) {
+                    Button(
+                        onClick = onNextBatchImage,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NavigateNext,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Skip to Next Image (${PhotoBuffer.batchCurrentNumber + 1}/${PhotoBuffer.batchTotalCount})")
+                    }
                 }
             }
         }
@@ -537,28 +657,46 @@ private fun NoMatchCard(
 }
 
 @Composable
-private fun ErrorCard(message: String) {
+private fun ErrorCard(
+    message: String,
+    onCancelBatch: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.errorContainer
         )
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.ErrorOutline,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onErrorContainer
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            if (PhotoBuffer.isBatchActive) {
+                OutlinedButton(
+                    onClick = {
+                        PhotoBuffer.clearBatch()
+                        onCancelBatch()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cancel Batch")
+                }
+            }
         }
     }
 }

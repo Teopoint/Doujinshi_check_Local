@@ -39,7 +39,9 @@ private const val TAG = "DataEntry"
 @Composable
 fun DataEntry(
     onNavigateBack: () -> Unit,
-    onNavigateHome: () -> Unit
+    onNavigateHome: () -> Unit,
+    onNextBatchImage: () -> Unit = {},
+    onCancelBatch: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -55,8 +57,17 @@ fun DataEntry(
     var isSaving by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
+    val handleBack = {
+        if (PhotoBuffer.isBatchActive) {
+            PhotoBuffer.clearBatch()
+            onCancelBatch()
+        } else {
+            onNavigateBack()
+        }
+    }
+
     BackHandler(enabled = !isSaving) {
-        onNavigateBack()
+        handleBack()
     }
 
     Scaffold(
@@ -65,7 +76,7 @@ fun DataEntry(
                 title = { Text("Data Entry") },
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
+                        onClick = handleBack,
                         enabled = !isSaving
                     ) {
                         Icon(
@@ -85,6 +96,41 @@ fun DataEntry(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (PhotoBuffer.isBatchActive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Batch Check: Image ${PhotoBuffer.batchCurrentNumber} of ${PhotoBuffer.batchTotalCount}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                PhotoBuffer.clearBatch()
+                                onCancelBatch()
+                            },
+                            enabled = !isSaving,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Cancel Batch")
+                        }
+                    }
+                }
+            }
+
             if (bitmap != null) {
                 Box(
                     modifier = Modifier
@@ -188,7 +234,7 @@ fun DataEntry(
             ) {
                 OutlinedButton(
                     onClick = {
-                        PhotoBuffer.clear()
+                        PhotoBuffer.clearBatch()
                         onNavigateHome()
                     },
                     enabled = !isSaving,
@@ -200,7 +246,7 @@ fun DataEntry(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Home")
+                    Text(if (PhotoBuffer.isBatchActive) "Cancel Batch" else "Home")
                 }
 
                 Button(
@@ -234,8 +280,13 @@ fun DataEntry(
                                     )
                                     DatabaseManager.doujinBox.put(document)
                                 }
-                                PhotoBuffer.clear()
-                                onNavigateHome()
+                                if (PhotoBuffer.isBatchActive && PhotoBuffer.hasNextBatchItem) {
+                                    isSaving = false
+                                    onNextBatchImage()
+                                } else {
+                                    PhotoBuffer.clearBatch()
+                                    onNavigateHome()
+                                }
                             } catch (e: Exception) {
                                 Log.e(TAG, "Failed to save DoujinDocument", e)
                                 errorMessage = e.localizedMessage ?: "Failed to save entry."
@@ -261,7 +312,12 @@ fun DataEntry(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Save Entry")
+                        Text(
+                            if (PhotoBuffer.isBatchActive && PhotoBuffer.hasNextBatchItem)
+                                "Save & Next (${PhotoBuffer.batchCurrentNumber + 1}/${PhotoBuffer.batchTotalCount})"
+                            else
+                                "Save Entry"
+                        )
                     }
                 }
             }

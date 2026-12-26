@@ -2,7 +2,6 @@ package com.example.doujincheck
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -34,24 +33,42 @@ fun PhotoAlbum(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
+
+    val maxLimit = AppSettings.maxAlbumImages
 
     val pickMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+
+        val totalSelected = uris.size
+        val cappedUris = uris.take(maxLimit)
+        if (totalSelected > maxLimit) {
+            infoMessage = "Selected $totalSelected photos. Processing the first $maxLimit photos."
+        } else {
+            infoMessage = null
+        }
 
         isLoading = true
         errorMessage = null
         scope.launch {
-            val (bitmap, title) = withContext(Dispatchers.IO) {
-                decodeBitmapFromUri(context, uri) to getImageDisplayName(context, uri)
+            val batchItems = withContext(Dispatchers.IO) {
+                cappedUris.map { uri ->
+                    BatchItem(
+                        uri = uri,
+                        title = getImageDisplayName(context, uri)
+                    )
+                }
+            }
+            PhotoBuffer.setBatch(batchItems)
+            val firstLoaded = withContext(Dispatchers.IO) {
+                PhotoBuffer.loadBatchItem(context, 0)
             }
             isLoading = false
-            if (bitmap != null) {
-                PhotoBuffer.clear()
-                PhotoBuffer.capturedBitmap = bitmap
-                PhotoBuffer.imageTitle = title
-                onPhotoSelected(bitmap)
+            val firstBitmap = PhotoBuffer.capturedBitmap
+            if (firstLoaded && firstBitmap != null) {
+                onPhotoSelected(firstBitmap)
             } else {
                 errorMessage = "Failed to load the selected image."
             }
@@ -96,9 +113,17 @@ fun PhotoAlbum(
                 )
 
                 Text(
-                    text = "Select a photo from your album to check.",
+                    text = "Select up to $maxLimit photos from your album to check.",
                     style = MaterialTheme.typography.bodyLarge
                 )
+
+                if (infoMessage != null) {
+                    Text(
+                        text = infoMessage ?: "",
+                        color = MaterialTheme.colorScheme.secondary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
 
                 if (errorMessage != null) {
                     Text(
@@ -122,35 +147,11 @@ fun PhotoAlbum(
                             modifier = Modifier.size(ButtonDefaults.IconSize)
                         )
                         Spacer(modifier = Modifier.size(ButtonDefaults.IconSpacing))
-                        Text("Choose Photo")
+                        Text("Choose Photos")
                     }
                 }
             }
         }
-    }
-}
-
-private fun decodeBitmapFromUri(context: Context, uri: Uri): Bitmap? {
-    return try {
-        val source = ImageDecoder.createSource(context.contentResolver, uri)
-        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            decoder.isMutableRequired = true
-
-            val maxDimension = 4096
-            val width = info.size.width
-            val height = info.size.height
-            if (width > maxDimension || height > maxDimension) {
-                val scale = maxDimension.toFloat() / maxOf(width, height).toFloat()
-                decoder.setTargetSize(
-                    (width * scale).toInt().coerceAtLeast(1),
-                    (height * scale).toInt().coerceAtLeast(1)
-                )
-            }
-        }
-    } catch (e: Exception) {
-        Log.e("PhotoAlbum", "Error decoding bitmap from URI: $uri", e)
-        null
     }
 }
 

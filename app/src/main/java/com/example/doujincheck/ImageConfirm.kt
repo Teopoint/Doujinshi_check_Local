@@ -53,7 +53,8 @@ private enum class DragHandle {
 @Composable
 fun ImageConfirm(
     onNavigateBack: () -> Unit,
-    onNavigateImageCheck: () -> Unit = {}
+    onNavigateImageCheck: () -> Unit = {},
+    onCancelBatch: () -> Unit = {}
 ) {
     val bitmap = PhotoBuffer.capturedBitmap
     val density = LocalDensity.current
@@ -61,8 +62,13 @@ fun ImageConfirm(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
     val handleBack = {
-        PhotoBuffer.clear()
-        onNavigateBack()
+        if (PhotoBuffer.isBatchActive) {
+            PhotoBuffer.clearBatch()
+            onCancelBatch()
+        } else {
+            PhotoBuffer.clear()
+            onNavigateBack()
+        }
     }
 
     BackHandler {
@@ -198,6 +204,39 @@ fun ImageConfirm(
                 .padding(innerPadding)
                 .imePadding()
         ) {
+            if (PhotoBuffer.isBatchActive && !isImeVisible) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Batch Check: Image ${PhotoBuffer.batchCurrentNumber} of ${PhotoBuffer.batchTotalCount}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                PhotoBuffer.clearBatch()
+                                onCancelBatch()
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("Cancel Batch")
+                        }
+                    }
+                }
+            }
+
             if (!isImeVisible) {
                 Box(
                     modifier = Modifier

@@ -58,10 +58,12 @@ fun Settings(
     var thresholdInput by remember { mutableStateOf(AppSettings.similarityDistanceThreshold.toString()) }
     var maxNeighborsInput by remember { mutableStateOf(AppSettings.maxNeighborResults.toString()) }
     var maxDatabaseSizeInput by remember { mutableStateOf(AppSettings.maxDatabaseSize.toString()) }
+    var maxAlbumImagesInput by remember { mutableStateOf(AppSettings.maxAlbumImages.toString()) }
 
     var thresholdError by remember { mutableStateOf<String?>(null) }
     var maxNeighborsError by remember { mutableStateOf<String?>(null) }
     var maxDatabaseSizeError by remember { mutableStateOf<String?>(null) }
+    var maxAlbumImagesError by remember { mutableStateOf<String?>(null) }
 
     var isExportingDatabase by remember { mutableStateOf(false) }
     var isExportingImages by remember { mutableStateOf(false) }
@@ -213,6 +215,26 @@ fun Settings(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            OutlinedTextField(
+                value = maxAlbumImagesInput,
+                onValueChange = {
+                    maxAlbumImagesInput = it
+                    maxAlbumImagesError = null
+                },
+                label = { Text("Max Photo Album Multi-Select Images") },
+                supportingText = {
+                    Text(
+                        maxAlbumImagesError
+                            ?: "Maximum number of photos in album multi-select (default: ${AppSettings.DEFAULT_MAX_ALBUM_IMAGES})"
+                    )
+                },
+                isError = maxAlbumImagesError != null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -222,9 +244,11 @@ fun Settings(
                         thresholdInput = AppSettings.DEFAULT_SIMILARITY_DISTANCE_THRESHOLD.toString()
                         maxNeighborsInput = AppSettings.DEFAULT_MAX_NEIGHBOR_RESULTS.toString()
                         maxDatabaseSizeInput = AppSettings.DEFAULT_MAX_DATABASE_SIZE.toString()
+                        maxAlbumImagesInput = AppSettings.DEFAULT_MAX_ALBUM_IMAGES.toString()
                         thresholdError = null
                         maxNeighborsError = null
                         maxDatabaseSizeError = null
+                        maxAlbumImagesError = null
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
@@ -237,6 +261,7 @@ fun Settings(
                         val parsedThreshold = thresholdInput.trim().toDoubleOrNull()
                         val parsedMaxNeighbors = maxNeighborsInput.trim().toIntOrNull()
                         val parsedMaxDbSize = maxDatabaseSizeInput.trim().toIntOrNull()
+                        val parsedMaxAlbumImages = maxAlbumImagesInput.trim().toIntOrNull()
 
                         var valid = true
                         if (parsedThreshold == null || parsedThreshold <= 0.0 || parsedThreshold > 2.0) {
@@ -251,12 +276,17 @@ fun Settings(
                             maxDatabaseSizeError = "Enter an integer of at least 1"
                             valid = false
                         }
+                        if (parsedMaxAlbumImages == null || parsedMaxAlbumImages < 1) {
+                            maxAlbumImagesError = "Enter an integer of at least 1"
+                            valid = false
+                        }
 
-                        if (valid && parsedThreshold != null && parsedMaxNeighbors != null && parsedMaxDbSize != null) {
+                        if (valid && parsedThreshold != null && parsedMaxNeighbors != null && parsedMaxDbSize != null && parsedMaxAlbumImages != null) {
                             AppSettings.update(
                                 similarityDistanceThreshold = parsedThreshold,
                                 maxNeighborResults = parsedMaxNeighbors,
-                                maxDatabaseSize = parsedMaxDbSize
+                                maxDatabaseSize = parsedMaxDbSize,
+                                maxAlbumImages = parsedMaxAlbumImages
                             )
                             coroutineScope.launch {
                                 snackbarHostState.showSnackbar("Settings saved")

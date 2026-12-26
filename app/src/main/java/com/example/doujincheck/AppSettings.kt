@@ -12,10 +12,12 @@ object AppSettings {
     private const val KEY_SIMILARITY_DISTANCE_THRESHOLD = "similarity_distance_threshold"
     private const val KEY_MAX_NEIGHBOR_RESULTS = "max_neighbor_results"
     private const val KEY_MAX_DATABASE_SIZE = "max_database_size"
+    private const val KEY_MAX_ALBUM_IMAGES = "max_album_images"
 
     const val DEFAULT_SIMILARITY_DISTANCE_THRESHOLD = 0.22
     const val DEFAULT_MAX_NEIGHBOR_RESULTS = 5
     const val DEFAULT_MAX_DATABASE_SIZE = 10000
+    const val DEFAULT_MAX_ALBUM_IMAGES = 10
 
     private var prefs: SharedPreferences? = null
 
@@ -28,6 +30,9 @@ object AppSettings {
     var maxDatabaseSize by mutableIntStateOf(DEFAULT_MAX_DATABASE_SIZE)
         private set
 
+    var maxAlbumImages by mutableIntStateOf(DEFAULT_MAX_ALBUM_IMAGES)
+        private set
+
     fun init(context: Context) {
         val sharedPrefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sharedPrefs
@@ -36,21 +41,25 @@ object AppSettings {
             .toDouble()
         maxNeighborResults = sharedPrefs.getInt(KEY_MAX_NEIGHBOR_RESULTS, DEFAULT_MAX_NEIGHBOR_RESULTS)
         maxDatabaseSize = sharedPrefs.getInt(KEY_MAX_DATABASE_SIZE, DEFAULT_MAX_DATABASE_SIZE)
+        maxAlbumImages = sharedPrefs.getInt(KEY_MAX_ALBUM_IMAGES, DEFAULT_MAX_ALBUM_IMAGES)
     }
 
     fun update(
         similarityDistanceThreshold: Double,
         maxNeighborResults: Int,
-        maxDatabaseSize: Int
+        maxDatabaseSize: Int,
+        maxAlbumImages: Int = DEFAULT_MAX_ALBUM_IMAGES
     ) {
         this.similarityDistanceThreshold = similarityDistanceThreshold
         this.maxNeighborResults = maxNeighborResults
         this.maxDatabaseSize = maxDatabaseSize
+        this.maxAlbumImages = maxAlbumImages
 
         prefs?.edit()
             ?.putFloat(KEY_SIMILARITY_DISTANCE_THRESHOLD, similarityDistanceThreshold.toFloat())
             ?.putInt(KEY_MAX_NEIGHBOR_RESULTS, maxNeighborResults)
             ?.putInt(KEY_MAX_DATABASE_SIZE, maxDatabaseSize)
+            ?.putInt(KEY_MAX_ALBUM_IMAGES, maxAlbumImages)
             ?.apply()
     }
 }

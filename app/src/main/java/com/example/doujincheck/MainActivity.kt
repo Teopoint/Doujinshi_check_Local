@@ -3,25 +3,19 @@ package com.example.doujincheck
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import com.example.doujincheck.ui.theme.DoujincheckTheme
-import com.example.doujincheck.db.DatabaseManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.doujincheck.db.DatabaseManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -48,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppNavigation() {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     var isDatabaseFull by remember { mutableStateOf(false) }
@@ -62,7 +57,6 @@ fun AppNavigation() {
         }
     }
 
-    // 2. Map routes to screens
     NavHost(navController = navController, startDestination = HomeRoute) {
         composable<HomeRoute> {
             HomeScreen(
@@ -108,7 +102,24 @@ fun AppNavigation() {
                         popUpTo(HomeRoute) { inclusive = true }
                     }
                 },
-                onNavigateDataEntry = { navController.navigate(DataEntryRoute) }
+                onNavigateDataEntry = { navController.navigate(DataEntryRoute) },
+                onNextBatchImage = {
+                    if (PhotoBuffer.advanceToNextBatchItem(context)) {
+                        navController.navigate(ImageConfirmRoute) {
+                            popUpTo(PhotoAlbumRoute)
+                        }
+                    } else {
+                        PhotoBuffer.clearBatch()
+                        navController.navigate(HomeRoute) {
+                            popUpTo(HomeRoute) { inclusive = true }
+                        }
+                    }
+                },
+                onCancelBatch = {
+                    navController.navigate(HomeRoute) {
+                        popUpTo(HomeRoute) { inclusive = true }
+                    }
+                }
             )
         }
         composable<DataEntryRoute> {
@@ -118,18 +129,40 @@ fun AppNavigation() {
                     navController.navigate(HomeRoute) {
                         popUpTo(HomeRoute) { inclusive = true }
                     }
+                },
+                onNextBatchImage = {
+                    if (PhotoBuffer.advanceToNextBatchItem(context)) {
+                        navController.navigate(ImageConfirmRoute) {
+                            popUpTo(PhotoAlbumRoute)
+                        }
+                    } else {
+                        PhotoBuffer.clearBatch()
+                        navController.navigate(HomeRoute) {
+                            popUpTo(HomeRoute) { inclusive = true }
+                        }
+                    }
+                },
+                onCancelBatch = {
+                    navController.navigate(HomeRoute) {
+                        popUpTo(HomeRoute) { inclusive = true }
+                    }
                 }
             )
         }
         composable<SettingsRoute> {
             Settings(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { navController.popBackStack() }
             )
         }
         composable<ImageConfirmRoute> {
             ImageConfirm(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateImageCheck = { navController.navigate(ImageCheckRoute) }
+                onNavigateImageCheck = { navController.navigate(ImageCheckRoute) },
+                onCancelBatch = {
+                    navController.navigate(HomeRoute) {
+                        popUpTo(HomeRoute) { inclusive = true }
+                    }
+                }
             )
         }
     }
