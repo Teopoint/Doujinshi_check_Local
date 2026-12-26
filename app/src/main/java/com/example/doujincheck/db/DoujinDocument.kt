@@ -19,7 +19,12 @@ data class DoujinDocument(
      * Link/path to image file stored in gallery folder (context.filesDir/pictures/).
      */
     var imageLink: String = "",
-    
+
+    /**
+     * Link/path to thumbnail file stored in thumbnail folder (context.filesDir/thumbnails/).
+     */
+    var thumbnailLink: String = "",
+
     /**
      * Native HNSW vector index for ultra-fast approximate nearest neighbor similarity search.
      */
@@ -51,6 +56,7 @@ data class DoujinDocument(
         if (id != other.id) return false
         if (title != other.title) return false
         if (imageLink != other.imageLink) return false
+        if (thumbnailLink != other.thumbnailLink) return false
         if (vector != null) {
             if (other.vector == null) return false
             if (!vector.contentEquals(other.vector)) return false
@@ -66,6 +72,7 @@ data class DoujinDocument(
         var result = id.hashCode()
         result = 31 * result + title.hashCode()
         result = 31 * result + imageLink.hashCode()
+        result = 31 * result + thumbnailLink.hashCode()
         result = 31 * result + (vector?.contentHashCode() ?: 0)
         result = 31 * result + genre.hashCode()
         result = 31 * result + artist.hashCode()

@@ -16,6 +16,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -24,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,8 +39,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
 
 private const val TAG = "Gallery"
+private const val PAGE_SIZE = 24
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,19 +74,91 @@ fun Gallery(
     var isDeleting by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
 
+    var currentPage by remember { mutableIntStateOf(0) }
+
+    val totalPages = if (imageFiles.isEmpty()) 0 else (imageFiles.size + PAGE_SIZE - 1) / PAGE_SIZE
+
+    // Ensure currentPage is within valid bounds
+    LaunchedEffect(imageFiles) {
+        if (currentPage >= totalPages && totalPages > 0) {
+            currentPage = totalPages - 1
+        } else if (totalPages == 0) {
+            currentPage = 0
+        }
+    }
+
     LaunchedEffect(galleryFolder, refreshTrigger) {
         val files = withContext(Dispatchers.IO) {
             galleryFolder.listFiles { file ->
                 file.isFile && (file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp"))
             }?.toList() ?: emptyList()
         }
-        imageFiles = files
+        imageFiles = files.sortedByDescending { file ->
+            // Try to sort by document creation/ID or file lastModified
+            file.lastModified()
+        }
     }
+
+    // Thumbnail cache: pageIndex -> Map<File, ImageBitmap?>
+    val pageThumbnailsCache = remember { mutableStateMapOf<Int, Map<File, ImageBitmap?>>() }
+    var loadingPages by remember { mutableStateOf(setOf<Int>()) }
+
+    val windowPages = AppSettings.slidingWindowPages
+
+    // Load thumbnails for current page and N pages before/after, evicting pages outside window
+    LaunchedEffect(currentPage, imageFiles, refreshTrigger, windowPages) {
+        if (imageFiles.isEmpty()) return@LaunchedEffect
+
+        val startPage = max(0, currentPage - windowPages)
+        val endPage = min(totalPages - 1, currentPage + windowPages)
+
+        // Evict pages outside [startPage, endPage]
+        val keysToRemove = pageThumbnailsCache.keys.filter { it !in startPage..endPage }
+        keysToRemove.forEach { pageThumbnailsCache.remove(it) }
+
+        // Load current page immediately if not cached
+        if (pageThumbnailsCache[currentPage] == null && currentPage !in loadingPages) {
+            loadingPages = loadingPages + currentPage
+            val pageFiles = imageFiles.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
+            val loadedMap = withContext(Dispatchers.IO) {
+                pageFiles.associateWith { file ->
+                    loadOrGenerateThumbnailForFile(context, file)
+                }
+            }
+            pageThumbnailsCache[currentPage] = loadedMap
+            loadingPages = loadingPages - currentPage
+        }
+
+        // Load neighboring pages in range [startPage, endPage]
+        for (p in startPage..endPage) {
+            if (p != currentPage && pageThumbnailsCache[p] == null && p !in loadingPages) {
+                launch(Dispatchers.IO) {
+                    loadingPages = loadingPages + p
+                    val pageFiles = imageFiles.drop(p * PAGE_SIZE).take(PAGE_SIZE)
+                    val loadedMap = pageFiles.associateWith { file ->
+                        loadOrGenerateThumbnailForFile(context, file)
+                    }
+                    withContext(Dispatchers.Main) {
+                        pageThumbnailsCache[p] = loadedMap
+                        loadingPages = loadingPages - p
+                    }
+                }
+            }
+        }
+    }
+
+    val currentFiles = if (imageFiles.isEmpty()) {
+        emptyList()
+    } else {
+        imageFiles.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
+    }
+
+    val isCurrentPageLoaded = pageThumbnailsCache.containsKey(currentPage)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Gallery") },
+                title = { Text("Gallery (${imageFiles.size})") },
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -90,39 +168,60 @@ fun Gallery(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     // Back button on the left
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        IconButton(onClick = onNavigateBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back"
-                            )
-                        }
+                    IconButton(onClick = onNavigateBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
                     }
 
-                    // Camera button in the middle
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        IconButton(
-                            onClick = onNavigateCamera,
-                            enabled = !isDatabaseFull
+                    // Pagination controls in the middle if totalPages > 1
+                    if (totalPages > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.CameraAlt,
-                                contentDescription = "Camera"
+                            IconButton(
+                                onClick = { if (currentPage > 0) currentPage-- },
+                                enabled = currentPage > 0
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Previous Page"
+                                )
+                            }
+                            Text(
+                                text = "${currentPage + 1} / $totalPages",
+                                style = MaterialTheme.typography.bodyMedium
                             )
+                            IconButton(
+                                onClick = { if (currentPage < totalPages - 1) currentPage++ },
+                                enabled = currentPage < totalPages - 1
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Next Page"
+                                )
+                            }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
                     }
 
-                    // Spacer on the right to balance middle button
-                    Spacer(modifier = Modifier.weight(1f))
+                    // Camera button on the right
+                    IconButton(
+                        onClick = onNavigateCamera,
+                        enabled = !isDatabaseFull
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = "Camera"
+                        )
+                    }
                 }
             }
         }
@@ -130,7 +229,8 @@ fun Gallery(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            contentAlignment = Alignment.Center
         ) {
             if (imageFiles.isEmpty()) {
                 Column(
@@ -160,6 +260,9 @@ fun Gallery(
                         textAlign = TextAlign.Center
                     )
                 }
+            } else if (!isCurrentPageLoaded) {
+                // Only start showing the page once enough thumbnails for a page are loaded
+                CircularProgressIndicator()
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 120.dp),
@@ -168,14 +271,8 @@ fun Gallery(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(imageFiles, key = { it.absolutePath }) { file ->
-                        val bitmap = remember(file) {
-                            try {
-                                BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
+                    items(currentFiles, key = { it.absolutePath }) { file ->
+                        val bitmap = pageThumbnailsCache[currentPage]?.get(file)
 
                         Box(
                             modifier = Modifier
@@ -255,6 +352,15 @@ fun Gallery(
                             currentDocument.genre = genreList
                             currentDocument.artist = artistList
                             currentDocument.parody = parodyList
+
+                            // Regenerate thumbnail for updated file/title if needed
+                            val newThumbPath = generateAndSaveThumbnailFromFile(context, updatedFile, trimmedTitle)
+                            if (currentDocument.thumbnailLink.isNotBlank()) {
+                                val oldThumb = File(currentDocument.thumbnailLink)
+                                if (oldThumb.exists()) oldThumb.delete()
+                            }
+                            currentDocument.thumbnailLink = newThumbPath
+
                             DatabaseManager.doujinBox.put(currentDocument)
                         }
                         isSaving = false
@@ -279,6 +385,12 @@ fun Gallery(
                         withContext(Dispatchers.IO) {
                             if (currentFile.exists() && !currentFile.delete()) {
                                 throw IllegalStateException("Failed to delete image file: ${currentFile.name}")
+                            }
+                            if (currentDocument.thumbnailLink.isNotBlank()) {
+                                val thumbFile = File(currentDocument.thumbnailLink)
+                                if (thumbFile.exists()) {
+                                    thumbFile.delete()
+                                }
                             }
                             DatabaseManager.doujinBox.remove(currentDocument.id)
                         }
@@ -461,6 +573,63 @@ private fun EditEntryDialog(
                 }
             }
         )
+    }
+}
+
+private fun loadOrGenerateThumbnailForFile(context: android.content.Context, file: File): ImageBitmap? {
+    return try {
+        val document = findDocumentForFile(file)
+        if (document != null && document.thumbnailLink.isNotBlank()) {
+            val thumbFile = File(document.thumbnailLink)
+            if (thumbFile.isFile) {
+                val bitmap = BitmapFactory.decodeFile(thumbFile.absolutePath)
+                if (bitmap != null) {
+                    return bitmap.asImageBitmap()
+                }
+            }
+        }
+
+        // Fallback: decode/generate thumbnail from file directly and update document if found
+        val bitmap = decodeThumbnailFromFile(file, AppSettings.thumbnailSize)
+        if (document != null && bitmap != null) {
+            val newThumbPath = generateAndSaveThumbnailFromFile(context, file, document.title.ifBlank { file.nameWithoutExtension })
+            document.thumbnailLink = newThumbPath
+            DatabaseManager.doujinBox.put(document)
+        }
+        bitmap
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to load thumbnail for ${file.name}", e)
+        null
+    }
+}
+
+private fun decodeThumbnailFromFile(file: File, targetSize: Int): ImageBitmap? {
+    return try {
+        val options = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
+        }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+
+        val photoWidth = options.outWidth
+        val photoHeight = options.outHeight
+
+        var scaleFactor = 1
+        if (photoWidth > targetSize || photoHeight > targetSize) {
+            val halfWidth = photoWidth / 2
+            val halfHeight = photoHeight / 2
+            while ((halfWidth / scaleFactor) >= targetSize && (halfHeight / scaleFactor) >= targetSize) {
+                scaleFactor *= 2
+            }
+        }
+
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = scaleFactor
+            inJustDecodeBounds = false
+        }
+        BitmapFactory.decodeFile(file.absolutePath, decodeOptions)?.asImageBitmap()
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to decode thumbnail for ${file.name}", e)
+        null
     }
 }
 

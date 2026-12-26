@@ -2,6 +2,7 @@ package com.example.doujincheck
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -270,9 +271,16 @@ fun DataEntry(
                                         ""
                                     }
 
+                                    val thumbPath = if (bitmap != null) {
+                                        generateAndSaveThumbnail(context.applicationContext, bitmap, documentTitle)
+                                    } else {
+                                        ""
+                                    }
+
                                     val document = DoujinDocument(
                                         title = documentTitle,
                                         imageLink = imagePath,
+                                        thumbnailLink = thumbPath,
                                         vector = vectorCopy,
                                         genre = genreList,
                                         artist = artistList,
@@ -378,6 +386,89 @@ private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, title: String)
     }
     FileOutputStream(file).use { out ->
         bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+    }
+    return file.absolutePath
+}
+
+internal fun generateAndSaveThumbnail(context: Context, sourceBitmap: Bitmap, title: String): String {
+    val thumbFolder = File(context.filesDir, "thumbnails").apply {
+        if (!exists()) {
+            mkdirs()
+        }
+    }
+    val baseName = sanitizeFileName(title).ifEmpty { "thumb_${System.currentTimeMillis()}" }
+    var file = File(thumbFolder, "$baseName.jpg")
+    var suffix = 1
+    while (file.exists()) {
+        file = File(thumbFolder, "${baseName}_$suffix.jpg")
+        suffix++
+    }
+
+    val targetSize = AppSettings.thumbnailSize
+    val width = sourceBitmap.width
+    val height = sourceBitmap.height
+    val scale = minOf(targetSize.toFloat() / width, targetSize.toFloat() / height, 1.0f)
+    val thumbBitmap = if (scale < 1.0f) {
+        val newWidth = (width * scale).toInt().coerceAtLeast(1)
+        val newHeight = (height * scale).toInt().coerceAtLeast(1)
+        Bitmap.createScaledBitmap(sourceBitmap, newWidth, newHeight, true)
+    } else {
+        sourceBitmap
+    }
+
+    FileOutputStream(file).use { out ->
+        thumbBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+    }
+    if (thumbBitmap !== sourceBitmap && !thumbBitmap.isRecycled) {
+        thumbBitmap.recycle()
+    }
+    return file.absolutePath
+}
+
+internal fun generateAndSaveThumbnailFromFile(context: Context, imageFile: File, title: String): String {
+    val thumbFolder = File(context.filesDir, "thumbnails").apply {
+        if (!exists()) {
+            mkdirs()
+        }
+    }
+    val baseName = sanitizeFileName(title).ifEmpty { "thumb_${System.currentTimeMillis()}" }
+    var file = File(thumbFolder, "$baseName.jpg")
+    var suffix = 1
+    while (file.exists()) {
+        file = File(thumbFolder, "${baseName}_$suffix.jpg")
+        suffix++
+    }
+
+    val targetSize = AppSettings.thumbnailSize
+    val options = BitmapFactory.Options().apply {
+        inJustDecodeBounds = true
+    }
+    BitmapFactory.decodeFile(imageFile.absolutePath, options)
+    val photoWidth = options.outWidth
+    val photoHeight = options.outHeight
+
+    var scaleFactor = 1
+    if (photoWidth > targetSize || photoHeight > targetSize) {
+        val halfWidth = photoWidth / 2
+        val halfHeight = photoHeight / 2
+        while ((halfWidth / scaleFactor) >= targetSize && (halfHeight / scaleFactor) >= targetSize) {
+            scaleFactor *= 2
+        }
+    }
+
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = scaleFactor
+        inJustDecodeBounds = false
+    }
+    val bitmap = BitmapFactory.decodeFile(imageFile.absolutePath, decodeOptions)
+
+    if (bitmap != null) {
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        }
+        bitmap.recycle()
+    } else {
+        file.createNewFile()
     }
     return file.absolutePath
 }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,7 +44,9 @@ private const val TAG = "Settings"
 
 private data class VerificationResult(
     val entriesWithoutImage: List<DoujinDocument>,
-    val orphanImages: List<File>
+    val entriesWithoutThumbnail: List<DoujinDocument>,
+    val orphanImages: List<File>,
+    val orphanThumbnails: List<File>
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,22 +62,27 @@ fun Settings(
     var maxNeighborsInput by remember { mutableStateOf(AppSettings.maxNeighborResults.toString()) }
     var maxDatabaseSizeInput by remember { mutableStateOf(AppSettings.maxDatabaseSize.toString()) }
     var maxAlbumImagesInput by remember { mutableStateOf(AppSettings.maxAlbumImages.toString()) }
+    var thumbnailSizeInput by remember { mutableStateOf(AppSettings.thumbnailSize.toString()) }
+    var slidingWindowPagesInput by remember { mutableStateOf(AppSettings.slidingWindowPages.toString()) }
 
     var thresholdError by remember { mutableStateOf<String?>(null) }
     var maxNeighborsError by remember { mutableStateOf<String?>(null) }
     var maxDatabaseSizeError by remember { mutableStateOf<String?>(null) }
     var maxAlbumImagesError by remember { mutableStateOf<String?>(null) }
+    var thumbnailSizeError by remember { mutableStateOf<String?>(null) }
+    var slidingWindowPagesError by remember { mutableStateOf<String?>(null) }
 
     var isExportingDatabase by remember { mutableStateOf(false) }
     var isExportingImages by remember { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
+    var isRegeneratingThumbnails by remember { mutableStateOf(false) }
     var isCleaningUp by remember { mutableStateOf(false) }
     var verifyCheckedCount by remember { mutableIntStateOf(0) }
     var verifyTotalCount by remember { mutableIntStateOf(0) }
     var verifyJob by remember { mutableStateOf<Job?>(null) }
     var verificationResult by remember { mutableStateOf<VerificationResult?>(null) }
 
-    val isBusy = isExportingDatabase || isExportingImages || isVerifying || isCleaningUp
+    val isBusy = isExportingDatabase || isExportingImages || isVerifying || isRegeneratingThumbnails || isCleaningUp
 
     val exportDatabaseLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -235,6 +243,56 @@ fun Settings(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text(
+                text = "Gallery Performance & Display",
+                style = MaterialTheme.typography.titleMedium
+            )
+
+            OutlinedTextField(
+                value = thumbnailSizeInput,
+                onValueChange = {
+                    thumbnailSizeInput = it
+                    thumbnailSizeError = null
+                },
+                label = { Text("Thumbnail Size (Pixels)") },
+                supportingText = {
+                    Text(
+                        thumbnailSizeError
+                            ?: ("Pixel dimension for gallery thumbnails (default: ${AppSettings.DEFAULT_THUMBNAIL_SIZE}).\n" +
+                                    "Effect: Larger values increase preview sharpness at the cost of higher RAM usage and slower decoding times. Smaller values reduce memory usage and take less processing.\n" +
+                                    "Also takes less space for the thumbnail library")
+                    )
+                },
+                isError = thumbnailSizeError != null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = slidingWindowPagesInput,
+                onValueChange = {
+                    slidingWindowPagesInput = it
+                    slidingWindowPagesError = null
+                },
+                label = { Text("Sliding Memory Window (Pages)") },
+                supportingText = {
+                    Text(
+                        slidingWindowPagesError
+                            ?: ("Number of adjacent pages kept in memory before and after current page (default: ${AppSettings.DEFAULT_SLIDING_WINDOW_PAGES}).\n" +
+                                    "Effect: A larger window preloads more pages for smoother flipping but uses more RAM. A smaller window uses less memory but will show brief loading indicators during rapid navigation for less powerful phones.")
+                    )
+                },
+                isError = slidingWindowPagesError != null,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -245,10 +303,14 @@ fun Settings(
                         maxNeighborsInput = AppSettings.DEFAULT_MAX_NEIGHBOR_RESULTS.toString()
                         maxDatabaseSizeInput = AppSettings.DEFAULT_MAX_DATABASE_SIZE.toString()
                         maxAlbumImagesInput = AppSettings.DEFAULT_MAX_ALBUM_IMAGES.toString()
+                        thumbnailSizeInput = AppSettings.DEFAULT_THUMBNAIL_SIZE.toString()
+                        slidingWindowPagesInput = AppSettings.DEFAULT_SLIDING_WINDOW_PAGES.toString()
                         thresholdError = null
                         maxNeighborsError = null
                         maxDatabaseSizeError = null
                         maxAlbumImagesError = null
+                        thumbnailSizeError = null
+                        slidingWindowPagesError = null
                     },
                     enabled = !isBusy,
                     modifier = Modifier.weight(1f)
@@ -262,6 +324,8 @@ fun Settings(
                         val parsedMaxNeighbors = maxNeighborsInput.trim().toIntOrNull()
                         val parsedMaxDbSize = maxDatabaseSizeInput.trim().toIntOrNull()
                         val parsedMaxAlbumImages = maxAlbumImagesInput.trim().toIntOrNull()
+                        val parsedThumbnailSize = thumbnailSizeInput.trim().toIntOrNull()
+                        val parsedSlidingWindow = slidingWindowPagesInput.trim().toIntOrNull()
 
                         var valid = true
                         if (parsedThreshold == null || parsedThreshold <= 0.0 || parsedThreshold > 2.0) {
@@ -280,13 +344,23 @@ fun Settings(
                             maxAlbumImagesError = "Enter an integer of at least 1"
                             valid = false
                         }
+                        if (parsedThumbnailSize == null || parsedThumbnailSize < 50 || parsedThumbnailSize > 2000) {
+                            thumbnailSizeError = "Enter a size between 50 and 2000 pixels"
+                            valid = false
+                        }
+                        if (parsedSlidingWindow == null || parsedSlidingWindow < 1 || parsedSlidingWindow > 20) {
+                            slidingWindowPagesError = "Enter a page count between 1 and 20"
+                            valid = false
+                        }
 
-                        if (valid && parsedThreshold != null && parsedMaxNeighbors != null && parsedMaxDbSize != null && parsedMaxAlbumImages != null) {
+                        if (valid && parsedThreshold != null && parsedMaxNeighbors != null && parsedMaxDbSize != null && parsedMaxAlbumImages != null && parsedThumbnailSize != null && parsedSlidingWindow != null) {
                             AppSettings.update(
                                 similarityDistanceThreshold = parsedThreshold,
                                 maxNeighborResults = parsedMaxNeighbors,
                                 maxDatabaseSize = parsedMaxDbSize,
-                                maxAlbumImages = parsedMaxAlbumImages
+                                maxAlbumImages = parsedMaxAlbumImages,
+                                thumbnailSize = parsedThumbnailSize,
+                                slidingWindowPages = parsedSlidingWindow
                             )
                             coroutineScope.launch {
                                 snackbarHostState.showSnackbar("Settings saved")
@@ -395,8 +469,8 @@ fun Settings(
                             }
                             isVerifying = false
                             verifyJob = null
-                            if (result.entriesWithoutImage.isEmpty() && result.orphanImages.isEmpty()) {
-                                snackbarHostState.showSnackbar("All entries and images are valid.")
+                            if (result.entriesWithoutImage.isEmpty() && result.entriesWithoutThumbnail.isEmpty() && result.orphanImages.isEmpty() && result.orphanThumbnails.isEmpty()) {
+                                snackbarHostState.showSnackbar("All entries, images, and thumbnails are valid.")
                             } else {
                                 verificationResult = result
                             }
@@ -424,6 +498,46 @@ fun Settings(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Verify Database & Images")
+            }
+
+            Button(
+                onClick = {
+                    if (isBusy) return@Button
+                    isRegeneratingThumbnails = true
+                    coroutineScope.launch {
+                        try {
+                            val count = withContext(Dispatchers.IO) {
+                                regenerateMissingThumbnails(context.applicationContext)
+                            }
+                            isRegeneratingThumbnails = false
+                            snackbarHostState.showSnackbar("Regenerated $count missing thumbnails.")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Failed to regenerate thumbnails", e)
+                            isRegeneratingThumbnails = false
+                            snackbarHostState.showSnackbar(e.localizedMessage ?: "Failed to regenerate thumbnails.")
+                        }
+                    }
+                },
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isRegeneratingThumbnails) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Regenerating Thumbnails...")
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Regenerate Missing Thumbnails")
+                }
             }
         }
     }
@@ -473,7 +587,9 @@ fun Settings(
     val pendingResult = verificationResult
     if (pendingResult != null) {
         val missingCount = pendingResult.entriesWithoutImage.size
+        val missingThumbCount = pendingResult.entriesWithoutThumbnail.size
         val orphanCount = pendingResult.orphanImages.size
+        val orphanThumbCount = pendingResult.orphanThumbnails.size
 
         AlertDialog(
             onDismissRequest = {
@@ -507,42 +623,32 @@ fun Settings(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (missingCount > 10) {
-                            Text(
-                                text = "• ...and ${missingCount - 10} more",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    }
+
+                    if (missingThumbCount > 0) {
+                        Text(
+                            text = "$missingThumbCount database ${if (missingThumbCount == 1) "entry has" else "entries have"} no valid thumbnail.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
 
                     if (orphanCount > 0) {
-                        if (missingCount > 0) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                        }
                         Text(
-                            text = "$orphanCount image ${if (orphanCount == 1) "file has" else "files have"} no database entry:",
+                            text = "$orphanCount image ${if (orphanCount == 1) "file has" else "files have"} no database entry.",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        pendingResult.orphanImages.take(10).forEach { file ->
-                            Text(
-                                text = "• ${file.name}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (orphanCount > 10) {
-                            Text(
-                                text = "• ...and ${orphanCount - 10} more",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    }
+
+                    if (orphanThumbCount > 0) {
+                        Text(
+                            text = "$orphanThumbCount thumbnail ${if (orphanThumbCount == 1) "file has" else "files have"} no database entry.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Do you want to delete them?",
+                        text = "Do you want to clean them up / delete invalid items?",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
@@ -554,7 +660,7 @@ fun Settings(
                         isCleaningUp = true
                         coroutineScope.launch {
                             try {
-                                val (deletedEntries, deletedImages) = withContext(Dispatchers.IO) {
+                                val (deletedEntries, deletedImages, deletedThumbs) = withContext(Dispatchers.IO) {
                                     var removedDocs = 0
                                     if (pendingResult.entriesWithoutImage.isNotEmpty()) {
                                         val ids = pendingResult.entriesWithoutImage.map { it.id }
@@ -568,14 +674,21 @@ fun Settings(
                                             removedFiles++
                                         }
                                     }
-                                    removedDocs to removedFiles
+
+                                    var removedThumbs = 0
+                                    for (file in pendingResult.orphanThumbnails) {
+                                        if (!file.exists() || file.delete()) {
+                                            removedThumbs++
+                                        }
+                                    }
+                                    Triple(removedDocs, removedFiles, removedThumbs)
                                 }
                                 verificationResult = null
                                 snackbarHostState.showSnackbar(
-                                    "Deleted $deletedEntries entries and $deletedImages images."
+                                    "Cleaned up $deletedEntries entries, $deletedImages images, and $deletedThumbs thumbnails."
                                 )
                             } catch (e: Exception) {
-                                Log.e(TAG, "Failed to delete invalid entries/images", e)
+                                Log.e(TAG, "Failed to clean up invalid entries/images", e)
                                 snackbarHostState.showSnackbar(
                                     e.localizedMessage ?: "Failed to clean up."
                                 )
@@ -597,9 +710,9 @@ fun Settings(
                             color = MaterialTheme.colorScheme.onError
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Deleting...")
+                        Text("Cleaning...")
                     } else {
-                        Text("Delete")
+                        Text("Clean Up")
                     }
                 }
             },
@@ -628,17 +741,27 @@ private suspend fun verifyDatabaseAndImages(
     }
 
     val entriesWithoutImage = mutableListOf<DoujinDocument>()
-    val linkedPaths = HashSet<String>(documents.size)
+    val entriesWithoutThumbnail = mutableListOf<DoujinDocument>()
+    val linkedImagePaths = HashSet<String>(documents.size)
+    val linkedThumbPaths = HashSet<String>(documents.size)
     val updateStep = if (total > 200) maxOf(1, total / 100) else 1
 
     for ((index, doc) in documents.withIndex()) {
         currentCoroutineContext().ensureActive()
-        val link = doc.imageLink
-        val imageFile = if (link.isNotBlank()) File(link) else null
+        val imageLink = doc.imageLink
+        val imageFile = if (imageLink.isNotBlank()) File(imageLink) else null
         if (imageFile == null || !imageFile.isFile) {
             entriesWithoutImage.add(doc)
         } else {
-            linkedPaths.add(normalizedPath(imageFile))
+            linkedImagePaths.add(normalizedPath(imageFile))
+        }
+
+        val thumbLink = doc.thumbnailLink
+        val thumbFile = if (thumbLink.isNotBlank()) File(thumbLink) else null
+        if (thumbFile == null || !thumbFile.isFile) {
+            entriesWithoutThumbnail.add(doc)
+        } else {
+            linkedThumbPaths.add(normalizedPath(thumbFile))
         }
 
         val checked = index + 1
@@ -659,15 +782,53 @@ private suspend fun verifyDatabaseAndImages(
     val orphanImages = mutableListOf<File>()
     for (file in imageFiles) {
         currentCoroutineContext().ensureActive()
-        if (normalizedPath(file) !in linkedPaths) {
+        if (normalizedPath(file) !in linkedImagePaths) {
             orphanImages.add(file)
+        }
+    }
+
+    val thumbFolder = File(context.filesDir, "thumbnails")
+    val thumbFiles = thumbFolder.listFiles { file ->
+        file.isFile && file.extension.lowercase() in validExtensions
+    }?.toList().orEmpty()
+
+    val orphanThumbnails = mutableListOf<File>()
+    for (file in thumbFiles) {
+        currentCoroutineContext().ensureActive()
+        if (normalizedPath(file) !in linkedThumbPaths) {
+            orphanThumbnails.add(file)
         }
     }
 
     return VerificationResult(
         entriesWithoutImage = entriesWithoutImage,
-        orphanImages = orphanImages
+        entriesWithoutThumbnail = entriesWithoutThumbnail,
+        orphanImages = orphanImages,
+        orphanThumbnails = orphanThumbnails
     )
+}
+
+private fun regenerateMissingThumbnails(context: Context): Int {
+    val documents = DatabaseManager.doujinBox.all
+    var regeneratedCount = 0
+
+    for (doc in documents) {
+        val thumbFile = if (doc.thumbnailLink.isNotBlank()) File(doc.thumbnailLink) else null
+        if (thumbFile == null || !thumbFile.isFile) {
+            val imageFile = if (doc.imageLink.isNotBlank()) File(doc.imageLink) else null
+            if (imageFile != null && imageFile.isFile) {
+                val newThumbPath = generateAndSaveThumbnailFromFile(
+                    context,
+                    imageFile,
+                    doc.title.ifBlank { imageFile.nameWithoutExtension }
+                )
+                doc.thumbnailLink = newThumbPath
+                DatabaseManager.doujinBox.put(doc)
+                regeneratedCount++
+            }
+        }
+    }
+    return regeneratedCount
 }
 
 private fun normalizedPath(file: File): String {
@@ -687,6 +848,7 @@ private fun exportDatabaseToUri(context: Context, uri: Uri): Int {
             put("id", doc.id)
             put("title", doc.title)
             put("imageLink", doc.imageLink)
+            put("thumbnailLink", doc.thumbnailLink)
             put("genre", JSONArray(doc.genre))
             put("artist", JSONArray(doc.artist))
             put("parody", JSONArray(doc.parody))

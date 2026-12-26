@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "1:1572478295545838218",
-      "lastPropertyId": "7:3686025678243014886",
+      "lastPropertyId": "8:6821587902808118541",
       "name": "DoujinDocument",
       "properties": [
         {
@@ -44,6 +44,11 @@
         {
           "id": "7:3686025678243014886",
           "name": "parody",
+          "type": 9
+        },
+        {
+          "id": "8:6821587902808118541",
+          "name": "thumbnailLink",
           "type": 9
         }
       ],

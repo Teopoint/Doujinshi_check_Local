@@ -285,35 +285,23 @@ fun ImageConfirm(
                             }
                         }
                     }
+                }
+            }
 
-                    FloatingActionButton(
-                        onClick = {
-                            val finalRect = applyClampedTextToRect()
-                            val left = finalRect.left.toInt().coerceIn(0, bitmap.width - 1)
-                            val top = finalRect.top.toInt().coerceIn(0, bitmap.height - 1)
-                            val width = finalRect.width().toInt().coerceIn(1, bitmap.width - left)
-                            val height = finalRect.height().toInt().coerceIn(1, bitmap.height - top)
+            val onConfirmCrop: () -> Unit = {
+                val finalRect = applyClampedTextToRect()
+                val left = finalRect.left.toInt().coerceIn(0, bitmap.width - 1)
+                val top = finalRect.top.toInt().coerceIn(0, bitmap.height - 1)
+                val width = finalRect.width().toInt().coerceIn(1, bitmap.width - left)
+                val height = finalRect.height().toInt().coerceIn(1, bitmap.height - top)
 
-                            try {
-                                val cropped = Bitmap.createBitmap(bitmap, left, top, width, height)
-                                PhotoBuffer.croppedBitmap = cropped
-                                PhotoBuffer.capturedBitmap = cropped
-                                onNavigateImageCheck()
-                            } catch (e: Exception) {
-                                Log.e("ImageConfirm", "Error cropping bitmap", e)
-                            }
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(16.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Confirm Crop"
-                        )
-                    }
+                try {
+                    val cropped = Bitmap.createBitmap(bitmap, left, top, width, height)
+                    PhotoBuffer.croppedBitmap = cropped
+                    PhotoBuffer.capturedBitmap = cropped
+                    onNavigateImageCheck()
+                } catch (e: Exception) {
+                    Log.e("ImageConfirm", "Error cropping bitmap", e)
                 }
             }
 
@@ -325,6 +313,7 @@ fun ImageConfirm(
                 rightText = rightText,
                 bottomText = bottomText,
                 showDoneButton = isImeVisible,
+                onConfirmCrop = onConfirmCrop,
                 onLeftChange = { raw ->
                     val filtered = raw.filter { it.isDigit() }
                     leftText = filtered
@@ -391,6 +380,7 @@ private fun CornerCoordinatesPanel(
     rightText: String,
     bottomText: String,
     showDoneButton: Boolean,
+    onConfirmCrop: () -> Unit,
     onLeftChange: (String) -> Unit,
     onTopChange: (String) -> Unit,
     onRightChange: (String) -> Unit,
@@ -478,6 +468,30 @@ private fun CornerCoordinatesPanel(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Button(
+                onClick = onConfirmCrop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(ButtonDefaults.IconSize)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Confirm Crop",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
         }
     }
 }
@@ -555,6 +569,7 @@ private fun ImageCropOverlay(
     onCropRectChanged: (RectF) -> Unit
 ) {
     val handleRadiusPx = with(LocalDensity.current) { 20.dp.toPx() }
+    val imagePaddingPx = with(LocalDensity.current) { 24.dp.toPx() }
     val currentCropRect by rememberUpdatedState(cropRect)
     val currentMinBoxSizePx by rememberUpdatedState(minBoxSizePx)
     val currentOnManipulationChanged by rememberUpdatedState(onManipulationChanged)
@@ -571,7 +586,10 @@ private fun ImageCropOverlay(
 
         if (containerWidth <= 0f || containerHeight <= 0f) return@BoxWithConstraints
 
-        val scale = minOf(containerWidth / bitmap.width, containerHeight / bitmap.height)
+        val availWidth = (containerWidth - 2 * imagePaddingPx).coerceAtLeast(1f)
+        val availHeight = (containerHeight - 2 * imagePaddingPx).coerceAtLeast(1f)
+
+        val scale = minOf(availWidth / bitmap.width, availHeight / bitmap.height)
         val displayedWidth = bitmap.width * scale
         val displayedHeight = bitmap.height * scale
         val offsetX = (containerWidth - displayedWidth) / 2f

@@ -1,23 +1,38 @@
 package com.example.doujincheck
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 
+private data class HomeButtonData(
+    val label: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit,
+    val enabled: Boolean = true
+)
+
 @Preview(showBackground = true)
 @Composable
-fun HomeScreen(onNavigateCamera: () -> Unit = {},
-               onNavigatePhotoAlbum: () -> Unit = {},
-               onNavigateGallery: () -> Unit = {},
-               onNavigateSettings: () -> Unit = {},
-               isDatabaseFull: Boolean = false) {
+fun HomeScreen(
+    onNavigateCamera: () -> Unit = {},
+    onNavigatePhotoAlbum: () -> Unit = {},
+    onNavigateGallery: () -> Unit = {},
+    onNavigateSettings: () -> Unit = {},
+    isDatabaseFull: Boolean = false
+) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val tenPxInDp = with(density) { 10.toDp() }
@@ -26,8 +41,9 @@ fun HomeScreen(onNavigateCamera: () -> Unit = {},
         val cellHeight = maxHeight / 2
 
         val buttonWidth = cellWidth - tenPxInDp
-        val buttonHeight = cellHeight / 3
-        val fontSize = with(density) { (buttonHeight * 0.28f).toSp() }
+        val buttonHeight = cellHeight / 2.2f
+        val fontSize = with(density) { (buttonHeight * 0.18f).toSp() }
+        val iconSize = buttonHeight * 0.42f
 
         val darkGrayColors = ButtonDefaults.buttonColors(
             containerColor = Color.DarkGray,
@@ -36,17 +52,19 @@ fun HomeScreen(onNavigateCamera: () -> Unit = {},
             disabledContentColor = Color.Gray
         )
 
-        val buttonLabels = listOf(
-            "Camera" to onNavigateCamera,
-            "Album" to onNavigatePhotoAlbum,
-            "Gallery" to onNavigateGallery,
-            "Settings" to onNavigateSettings
+        val topRowButtons = listOf(
+            HomeButtonData("Camera", Icons.Default.CameraAlt, onNavigateCamera, enabled = !isDatabaseFull),
+            HomeButtonData("Album", Icons.Default.FolderOpen, onNavigatePhotoAlbum, enabled = !isDatabaseFull)
+        )
+
+        val bottomRowButtons = listOf(
+            HomeButtonData("Gallery", Icons.Default.PhotoLibrary, onNavigateGallery),
+            HomeButtonData("Settings", Icons.Default.Settings, onNavigateSettings)
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                for (i in 0..1) {
-                    val (label, onClick) = buttonLabels[i]
+                for (btn in topRowButtons) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -54,25 +72,35 @@ fun HomeScreen(onNavigateCamera: () -> Unit = {},
                         contentAlignment = Alignment.Center
                     ) {
                         Button(
-                            onClick = onClick,
-                            enabled = !isDatabaseFull,
+                            onClick = btn.onClick,
+                            enabled = btn.enabled,
                             modifier = Modifier.size(width = buttonWidth, height = buttonHeight),
                             shape = RectangleShape,
                             colors = darkGrayColors,
-                            contentPadding = PaddingValues(0.dp)
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = fontSize,
-                                maxLines = 1
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = btn.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = btn.label,
+                                    fontSize = fontSize,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
             }
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                for (i in 2..3) {
-                    val (label, onClick) = buttonLabels[i]
+                for (btn in bottomRowButtons) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -80,17 +108,29 @@ fun HomeScreen(onNavigateCamera: () -> Unit = {},
                         contentAlignment = Alignment.Center
                     ) {
                         Button(
-                            onClick = onClick,
+                            onClick = btn.onClick,
+                            enabled = btn.enabled,
                             modifier = Modifier.size(width = buttonWidth, height = buttonHeight),
                             shape = RectangleShape,
                             colors = darkGrayColors,
-                            contentPadding = PaddingValues(0.dp)
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = fontSize,
-                                maxLines = 1
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = btn.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(iconSize)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = btn.label,
+                                    fontSize = fontSize,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
