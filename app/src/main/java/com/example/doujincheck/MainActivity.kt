@@ -3,13 +3,14 @@ package com.example.doujincheck
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -35,7 +36,56 @@ class MainActivity : ComponentActivity() {
         AppSettings.init(this)
         DatabaseManager.init(this)
         setContent {
-            AppNavigation()
+            MaterialTheme {
+                var isReady by remember { mutableStateOf(false) }
+                var statusMessage by remember { mutableStateOf("Opening app...") }
+                val context = LocalContext.current
+
+                LaunchedEffect(Unit) {
+                    withContext(Dispatchers.IO) {
+                        statusMessage = "Checking database and entries..."
+                        DatabaseManager.runDatabaseMigrationChecksWithProgress(context.applicationContext) { msg ->
+                            statusMessage = msg
+                        }
+                    }
+                    isReady = true
+                }
+
+                if (!isReady) {
+                    StartupLoadingScreen(statusText = statusMessage)
+                } else {
+                    AppNavigation()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StartupLoadingScreen(
+    statusText: String
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.padding(32.dp)
+            ) {
+                CircularProgressIndicator()
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
