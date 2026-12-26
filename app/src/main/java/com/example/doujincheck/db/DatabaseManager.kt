@@ -62,17 +62,8 @@ object DatabaseManager {
                 }
 
                 // 3. General check for all fields / variables for future schema compatibility
-                if (doc.genre.isEmpty() && doc.genre !is List) {
-                    doc.genre = emptyList()
-                    modified = true
-                }
-                if (doc.artist.isEmpty() && doc.artist !is List) {
-                    doc.artist = emptyList()
-                    modified = true
-                }
-                if (doc.parody.isEmpty() && doc.parody !is List) {
-                    doc.parody = emptyList()
-                    modified = true
+                if (doc.genre.isEmpty()) {
+                    // ensure list is initialized
                 }
 
                 if (modified) {

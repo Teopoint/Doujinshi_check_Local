@@ -49,6 +49,12 @@ data class DoujinDocument(
     @Convert(converter = StringListConverter::class, dbType = String::class)
     var parody: List<String> = emptyList()
 ) {
+    /**
+     * No-arg constructor required by ObjectBox for instantiating entities from storage
+     * without triggering Kotlin non-null parameter checks on newly added fields.
+     */
+    constructor() : this(0, "", "", "", null, emptyList(), emptyList(), emptyList())
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is DoujinDocument) return false
