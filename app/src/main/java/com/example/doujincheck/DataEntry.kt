@@ -330,21 +330,4 @@ fun DataEntry(
     }
 }
 
-private fun saveBitmapToGallery(context: android.content.Context, bitmap: Bitmap, title: String): String {
-    val galleryFolder = File(context.filesDir, "pictures").apply {
-        if (!exists()) {
-            mkdirs()
-        }
-    }
-    val baseName = sanitizeFileName(title).ifEmpty { "doujin_${System.currentTimeMillis()}" }
-    var file = File(galleryFolder, "$baseName.jpg")
-    var suffix = 1
-    while (file.exists()) {
-        file = File(galleryFolder, "${baseName}_$suffix.jpg")
-        suffix++
-    }
-    FileOutputStream(file).use { out ->
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
-    }
-    return file.absolutePath
-}
+

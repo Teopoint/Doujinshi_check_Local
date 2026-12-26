@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.SearchOff
@@ -40,6 +41,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.imageembedder.ImageEmbedder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -65,10 +67,62 @@ fun ImageCheck(
     onCancelBatch: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val bitmap = PhotoBuffer.croppedBitmap ?: PhotoBuffer.capturedBitmap
     var embedding by remember(bitmap) { mutableStateOf<FloatArray?>(null) }
     var ignoredIds by remember(bitmap) { mutableStateOf<Set<Long>>(emptySet()) }
     var checkState by remember(bitmap) { mutableStateOf<ImageCheckState>(ImageCheckState.Idle) }
+
+    var isSaving by remember { mutableStateOf(false) }
+    var showQuickAddDialog by remember { mutableStateOf(false) }
+    var quickAddTitleInput by remember { mutableStateOf("") }
+
+    fun performQuickAdd(titleToUse: String) {
+        if (isSaving || bitmap == null) return
+        isSaving = true
+        coroutineScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val documentTitle = normalizeUnicodeText(titleToUse)
+                    val imagePath = saveBitmapToGallery(context.applicationContext, bitmap, documentTitle)
+                    val thumbPath = generateAndSaveThumbnail(context.applicationContext, bitmap, documentTitle)
+                    val vectorCopy = embedding?.copyOf()
+
+                    val document = DoujinDocument(
+                        title = documentTitle,
+                        imageLink = imagePath,
+                        thumbnailLink = thumbPath,
+                        vector = vectorCopy,
+                        genre = emptyList(),
+                        artist = emptyList(),
+                        parody = emptyList()
+                    )
+                    DatabaseManager.doujinBox.put(document)
+                }
+                isSaving = false
+                showQuickAddDialog = false
+                if (PhotoBuffer.isBatchActive && PhotoBuffer.hasNextBatchItem) {
+                    onNextBatchImage()
+                } else {
+                    PhotoBuffer.clearBatch()
+                    onNavigateHome()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to quick add DoujinDocument", e)
+                isSaving = false
+            }
+        }
+    }
+
+    val onQuickAddClick: () -> Unit = {
+        val existingTitle = PhotoBuffer.imageTitle
+        if (!existingTitle.isNullOrBlank()) {
+            performQuickAdd(existingTitle)
+        } else {
+            quickAddTitleInput = ""
+            showQuickAddDialog = true
+        }
+    }
 
     LaunchedEffect(bitmap) {
         if (bitmap == null) {
@@ -274,8 +328,10 @@ fun ImageCheck(
                             PhotoBuffer.embedding = embedding
                             onNavigateDataEntry()
                         },
+                        onQuickAdd = onQuickAddClick,
                         onNextBatchImage = onNextBatchImage,
-                        onCancelBatch = onCancelBatch
+                        onCancelBatch = onCancelBatch,
+                        isSaving = isSaving
                     )
                 }
 
@@ -287,6 +343,48 @@ fun ImageCheck(
                 }
             }
         }
+    }
+
+    if (showQuickAddDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isSaving) showQuickAddDialog = false },
+            title = { Text("Enter Title for Quick Add") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("No title found for this image. Please enter a title:")
+                    OutlinedTextField(
+                        value = quickAddTitleInput,
+                        onValueChange = { quickAddTitleInput = it },
+                        label = { Text("Title") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        performQuickAdd(quickAddTitleInput)
+                    },
+                    enabled = !isSaving
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showQuickAddDialog = false },
+                    enabled = !isSaving
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -559,8 +657,10 @@ private fun NoMatchCard(
     ignoredCount: Int,
     onNavigateHome: () -> Unit,
     onNavigateDataEntry: () -> Unit,
+    onQuickAdd: () -> Unit,
     onNextBatchImage: () -> Unit,
-    onCancelBatch: () -> Unit
+    onCancelBatch: () -> Unit,
+    isSaving: Boolean
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -612,34 +712,54 @@ private fun NoMatchCard(
                 ) {
                     OutlinedButton(
                         onClick = onNavigateHome,
-                        modifier = Modifier.weight(1f)
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Home,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Home")
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text("Home", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    OutlinedButton(
+                        onClick = onQuickAdd,
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FlashOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text("Quick Add", style = MaterialTheme.typography.labelMedium)
                     }
 
                     Button(
                         onClick = onNavigateDataEntry,
-                        modifier = Modifier.weight(1f)
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Data Entry")
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text("Data Entry", style = MaterialTheme.typography.labelMedium)
                     }
                 }
 
                 if (PhotoBuffer.isBatchActive && PhotoBuffer.hasNextBatchItem) {
                     Button(
                         onClick = onNextBatchImage,
+                        enabled = !isSaving,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(

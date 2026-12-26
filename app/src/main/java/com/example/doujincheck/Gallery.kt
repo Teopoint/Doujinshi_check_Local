@@ -32,6 +32,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.doujincheck.db.DatabaseManager
 import com.example.doujincheck.db.DoujinDocument
 import com.example.doujincheck.db.DoujinDocument_
@@ -45,6 +48,17 @@ import kotlin.math.min
 private const val TAG = "Gallery"
 private const val PAGE_SIZE = 24
 
+private enum class SortOrder {
+    ID,
+    TITLE_ALPHABETICAL,
+    TITLE_REVERSE
+}
+
+private data class GalleryItem(
+    val file: File,
+    val document: DoujinDocument?
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Gallery(
@@ -55,6 +69,7 @@ fun Gallery(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     // Target folder inside app internal storage for gallery pictures
     val galleryFolder = remember(context) {
@@ -65,8 +80,29 @@ fun Gallery(
         }
     }
 
-    var imageFiles by remember { mutableStateOf<List<File>>(emptyList()) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshTrigger++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    var sortOrder by remember { mutableStateOf(SortOrder.ID) }
+    var selectedGenreFilter by remember { mutableStateOf<String?>(null) }
+    var selectedArtistFilter by remember { mutableStateOf<String?>(null) }
+    var selectedParodyFilter by remember { mutableStateOf<String?>(null) }
+
+    var galleryItems by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
+    var uniqueGenres by remember { mutableStateOf<List<String>>(emptyList()) }
+    var uniqueArtists by remember { mutableStateOf<List<String>>(emptyList()) }
+    var uniqueParodies by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var editingFile by remember { mutableStateOf<File?>(null) }
     var editingDocument by remember { mutableStateOf<DoujinDocument?>(null) }
@@ -76,10 +112,62 @@ fun Gallery(
 
     var currentPage by remember { mutableIntStateOf(0) }
 
-    val totalPages = if (imageFiles.isEmpty()) 0 else (imageFiles.size + PAGE_SIZE - 1) / PAGE_SIZE
+    LaunchedEffect(refreshTrigger) {
+        withContext(Dispatchers.IO) {
+            val allDocs = DatabaseManager.doujinBox.all
+            uniqueGenres = allDocs.flatMap { it.genre }.filter { it.isNotBlank() }.distinct().sorted()
+            uniqueArtists = allDocs.flatMap { it.artist }.filter { it.isNotBlank() }.distinct().sorted()
+            uniqueParodies = allDocs.flatMap { it.parody }.filter { it.isNotBlank() }.distinct().sorted()
+        }
+    }
+
+    LaunchedEffect(galleryFolder, refreshTrigger, sortOrder, selectedGenreFilter, selectedArtistFilter, selectedParodyFilter) {
+        val items = withContext(Dispatchers.IO) {
+            val files = galleryFolder.listFiles { file ->
+                file.isFile && (file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp"))
+            }?.toList() ?: emptyList()
+
+            val allDocs = DatabaseManager.doujinBox.all
+            val docMap = allDocs.associateBy { File(it.imageLink).absolutePath }
+
+            files.map { file ->
+                GalleryItem(file = file, document = docMap[file.absolutePath] ?: findDocumentForFile(file))
+            }
+        }
+
+        val filtered = items.filter { item ->
+            val doc = item.document
+            val genreMatch = when (selectedGenreFilter) {
+                null -> true
+                "" -> doc == null || doc.genre.isEmpty()
+                else -> doc != null && doc.genre.contains(selectedGenreFilter)
+            }
+            val artistMatch = when (selectedArtistFilter) {
+                null -> true
+                "" -> doc == null || doc.artist.isEmpty()
+                else -> doc != null && doc.artist.contains(selectedArtistFilter)
+            }
+            val parodyMatch = when (selectedParodyFilter) {
+                null -> true
+                "" -> doc == null || doc.parody.isEmpty()
+                else -> doc != null && doc.parody.contains(selectedParodyFilter)
+            }
+            genreMatch && artistMatch && parodyMatch
+        }
+
+        val sorted = when (sortOrder) {
+            SortOrder.ID -> filtered.sortedBy { it.document?.id ?: Long.MAX_VALUE }
+            SortOrder.TITLE_ALPHABETICAL -> filtered.sortedBy { it.document?.title?.lowercase() ?: it.file.name.lowercase() }
+            SortOrder.TITLE_REVERSE -> filtered.sortedByDescending { it.document?.title?.lowercase() ?: it.file.name.lowercase() }
+        }
+
+        galleryItems = sorted
+    }
+
+    val totalPages = if (galleryItems.isEmpty()) 0 else (galleryItems.size + PAGE_SIZE - 1) / PAGE_SIZE
 
     // Ensure currentPage is within valid bounds
-    LaunchedEffect(imageFiles) {
+    LaunchedEffect(galleryItems) {
         if (currentPage >= totalPages && totalPages > 0) {
             currentPage = totalPages - 1
         } else if (totalPages == 0) {
@@ -87,16 +175,10 @@ fun Gallery(
         }
     }
 
-    LaunchedEffect(galleryFolder, refreshTrigger) {
-        val files = withContext(Dispatchers.IO) {
-            galleryFolder.listFiles { file ->
-                file.isFile && (file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp"))
-            }?.toList() ?: emptyList()
-        }
-        imageFiles = files.sortedByDescending { file ->
-            // Try to sort by document creation/ID or file lastModified
-            file.lastModified()
-        }
+    val currentItems = if (galleryItems.isEmpty()) {
+        emptyList()
+    } else {
+        galleryItems.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
     }
 
     // Thumbnail cache: pageIndex -> Map<File, ImageBitmap?>
@@ -106,8 +188,8 @@ fun Gallery(
     val windowPages = AppSettings.slidingWindowPages
 
     // Load thumbnails for current page and N pages before/after, evicting pages outside window
-    LaunchedEffect(currentPage, imageFiles, refreshTrigger, windowPages) {
-        if (imageFiles.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(currentPage, galleryItems, refreshTrigger, windowPages) {
+        if (galleryItems.isEmpty()) return@LaunchedEffect
 
         val startPage = max(0, currentPage - windowPages)
         val endPage = min(totalPages - 1, currentPage + windowPages)
@@ -119,7 +201,7 @@ fun Gallery(
         // Load current page immediately if not cached
         if (pageThumbnailsCache[currentPage] == null && currentPage !in loadingPages) {
             loadingPages = loadingPages + currentPage
-            val pageFiles = imageFiles.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
+            val pageFiles = galleryItems.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE).map { it.file }
             val loadedMap = withContext(Dispatchers.IO) {
                 pageFiles.associateWith { file ->
                     loadOrGenerateThumbnailForFile(context, file)
@@ -134,7 +216,7 @@ fun Gallery(
             if (p != currentPage && pageThumbnailsCache[p] == null && p !in loadingPages) {
                 launch(Dispatchers.IO) {
                     loadingPages = loadingPages + p
-                    val pageFiles = imageFiles.drop(p * PAGE_SIZE).take(PAGE_SIZE)
+                    val pageFiles = galleryItems.drop(p * PAGE_SIZE).take(PAGE_SIZE).map { it.file }
                     val loadedMap = pageFiles.associateWith { file ->
                         loadOrGenerateThumbnailForFile(context, file)
                     }
@@ -147,18 +229,12 @@ fun Gallery(
         }
     }
 
-    val currentFiles = if (imageFiles.isEmpty()) {
-        emptyList()
-    } else {
-        imageFiles.drop(currentPage * PAGE_SIZE).take(PAGE_SIZE)
-    }
-
     val isCurrentPageLoaded = pageThumbnailsCache.containsKey(currentPage)
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Gallery (${imageFiles.size})") },
+                title = { Text("Gallery (${galleryItems.size})") },
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -226,90 +302,178 @@ fun Gallery(
             }
         }
     ) { innerPadding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.Center
+                .padding(innerPadding)
         ) {
-            if (imageFiles.isEmpty()) {
+            // Filter & Sort Bar
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.PhotoLibrary,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "No pictures yet",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Folder path: ${galleryFolder.absolutePath}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            } else if (!isCurrentPageLoaded) {
-                // Only start showing the page once enough thumbnails for a page are loaded
-                CircularProgressIndicator()
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 120.dp),
-                    contentPadding = PaddingValues(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(currentFiles, key = { it.absolutePath }) { file ->
-                        val bitmap = pageThumbnailsCache[currentPage]?.get(file)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterDropdown(
+                            label = "Sort",
+                            selectedOption = sortOrder,
+                            options = listOf(SortOrder.ID, SortOrder.TITLE_ALPHABETICAL, SortOrder.TITLE_REVERSE),
+                            optionLabel = { option ->
+                                when (option) {
+                                    SortOrder.ID -> "ID"
+                                    SortOrder.TITLE_ALPHABETICAL -> "Title A-Z"
+                                    SortOrder.TITLE_REVERSE -> "Title Z-A"
+                                    null -> "ID"
+                                }
+                            },
+                            onOptionSelected = { if (it != null) sortOrder = it },
+                            modifier = Modifier.weight(1f)
+                        )
 
-                        Box(
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable {
-                                    coroutineScope.launch {
-                                        val document = withContext(Dispatchers.IO) {
-                                            findDocumentForFile(file)
+                        FilterDropdown(
+                            label = "Genre",
+                            selectedOption = selectedGenreFilter,
+                            options = listOf<String?>(null, "") + uniqueGenres,
+                            optionLabel = { opt ->
+                                when (opt) {
+                                    null -> "Genre: All"
+                                    "" -> "Genre: None/Empty"
+                                    else -> "Genre: $opt"
+                                }
+                            },
+                            onOptionSelected = { selectedGenreFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterDropdown(
+                            label = "Artist",
+                            selectedOption = selectedArtistFilter,
+                            options = listOf<String?>(null, "") + uniqueArtists,
+                            optionLabel = { opt ->
+                                when (opt) {
+                                    null -> "Artist: All"
+                                    "" -> "Artist: None/Empty"
+                                    else -> "Artist: $opt"
+                                }
+                            },
+                            onOptionSelected = { selectedArtistFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        FilterDropdown(
+                            label = "Parody",
+                            selectedOption = selectedParodyFilter,
+                            options = listOf<String?>(null, "") + uniqueParodies,
+                            optionLabel = { opt ->
+                                when (opt) {
+                                    null -> "Parody: All"
+                                    "" -> "Parody: None/Empty"
+                                    else -> "Parody: $opt"
+                                }
+                            },
+                            onOptionSelected = { selectedParodyFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                if (galleryItems.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = "No pictures found",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                } else if (!isCurrentPageLoaded) {
+                    CircularProgressIndicator()
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 120.dp),
+                        contentPadding = PaddingValues(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(currentItems, key = { it.file.absolutePath }) { item ->
+                            val bitmap = pageThumbnailsCache[currentPage]?.get(item.file)
+
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable {
+                                        coroutineScope.launch {
+                                            val document = item.document ?: withContext(Dispatchers.IO) {
+                                                findDocumentForFile(item.file)
+                                            }
+                                            if (document != null) {
+                                                saveError = null
+                                                editingFile = item.file
+                                                editingDocument = document
+                                            } else {
+                                                val newDoc = DoujinDocument(
+                                                    title = item.file.nameWithoutExtension,
+                                                    imageLink = item.file.absolutePath
+                                                )
+                                                DatabaseManager.doujinBox.put(newDoc)
+                                                editingFile = item.file
+                                                editingDocument = newDoc
+                                            }
                                         }
-                                        if (document != null) {
-                                            saveError = null
-                                            editingFile = file
-                                            editingDocument = document
-                                        } else {
-                                            snackbarHostState.showSnackbar(
-                                                "No database entry found for ${file.name}"
-                                            )
-                                        }
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (bitmap != null) {
-                                Image(
-                                    bitmap = bitmap,
-                                    contentDescription = file.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(
-                                    text = file.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(4.dp)
-                                )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap,
+                                        contentDescription = item.file.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = item.file.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -411,6 +575,46 @@ fun Gallery(
 
     BackHandler(enabled = editingDocument == null) {
         onNavigateBack.invoke()
+    }
+}
+
+@Composable
+private fun <T> FilterDropdown(
+    label: String,
+    selectedOption: T?,
+    options: List<T?>,
+    optionLabel: (T?) -> String,
+    onOptionSelected: (T?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = optionLabel(selectedOption),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                textAlign = TextAlign.Center
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(optionLabel(option), style = MaterialTheme.typography.bodySmall) },
+                    onClick = {
+                        onOptionSelected(option)
+                        expanded = false
+                    }
+                )
+            }
+        }
     }
 }
 
