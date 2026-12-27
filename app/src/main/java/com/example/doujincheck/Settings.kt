@@ -2,6 +2,8 @@ package com.example.doujincheck
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,6 +59,26 @@ fun Settings(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val maxSystemAlbumLimit = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                MediaStore.getPickImagesMaxLimit()
+            } catch (_: Exception) {
+                100
+            }
+        } else {
+            100
+        }
+    }
+
+    var currentDbCount by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            currentDbCount = DatabaseManager.doujinBox.count()
+        }
+    }
 
     var thresholdInput by remember { mutableStateOf(AppSettings.similarityDistanceThreshold.toString()) }
     var maxNeighborsInput by remember { mutableStateOf(AppSettings.maxNeighborResults.toString()) }
@@ -164,6 +186,12 @@ fun Settings(
                 style = MaterialTheme.typography.titleMedium
             )
 
+            Text(
+                text = "Current Database Entries: $currentDbCount",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             OutlinedTextField(
                 value = thresholdInput,
                 onValueChange = {
@@ -213,7 +241,7 @@ fun Settings(
                 supportingText = {
                     Text(
                         maxDatabaseSizeError
-                            ?: "Maximum number of entries (default: ${AppSettings.DEFAULT_MAX_DATABASE_SIZE})"
+                            ?: "Maximum number of entries (1 - 100,000, default: ${AppSettings.DEFAULT_MAX_DATABASE_SIZE})"
                     )
                 },
                 isError = maxDatabaseSizeError != null,
@@ -233,7 +261,7 @@ fun Settings(
                 supportingText = {
                     Text(
                         maxAlbumImagesError
-                            ?: "Maximum number of photos in album multi-select (default: ${AppSettings.DEFAULT_MAX_ALBUM_IMAGES})"
+                            ?: "Maximum number of photos in album multi-select (1 - $maxSystemAlbumLimit, default: ${AppSettings.DEFAULT_MAX_ALBUM_IMAGES})"
                     )
                 },
                 isError = maxAlbumImagesError != null,
@@ -336,12 +364,12 @@ fun Settings(
                             maxNeighborsError = "Enter an integer of at least 1"
                             valid = false
                         }
-                        if (parsedMaxDbSize == null || parsedMaxDbSize < 1) {
-                            maxDatabaseSizeError = "Enter an integer of at least 1"
+                        if (parsedMaxDbSize == null || parsedMaxDbSize < 1 || parsedMaxDbSize > AppSettings.MAX_DATABASE_SIZE_LIMIT) {
+                            maxDatabaseSizeError = "Enter an integer between 1 and 100,000"
                             valid = false
                         }
-                        if (parsedMaxAlbumImages == null || parsedMaxAlbumImages < 1) {
-                            maxAlbumImagesError = "Enter an integer of at least 1"
+                        if (parsedMaxAlbumImages == null || parsedMaxAlbumImages < 1 || parsedMaxAlbumImages > maxSystemAlbumLimit) {
+                            maxAlbumImagesError = "Enter an integer between 1 and $maxSystemAlbumLimit"
                             valid = false
                         }
                         if (parsedThumbnailSize == null || parsedThumbnailSize < 50 || parsedThumbnailSize > 2000) {
@@ -684,6 +712,9 @@ fun Settings(
                                     Triple(removedDocs, removedFiles, removedThumbs)
                                 }
                                 verificationResult = null
+                                withContext(Dispatchers.IO) {
+                                    currentDbCount = DatabaseManager.doujinBox.count()
+                                }
                                 snackbarHostState.showSnackbar(
                                     "Cleaned up $deletedEntries entries, $deletedImages images, and $deletedThumbs thumbnails."
                                 )

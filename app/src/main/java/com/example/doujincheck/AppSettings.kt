@@ -22,6 +22,7 @@ object AppSettings {
     const val DEFAULT_MAX_ALBUM_IMAGES = 10
     const val DEFAULT_THUMBNAIL_SIZE = 300
     const val DEFAULT_SLIDING_WINDOW_PAGES = 4
+    const val MAX_DATABASE_SIZE_LIMIT = 100_000
 
     private var prefs: SharedPreferences? = null
 
