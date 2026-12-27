@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Save
@@ -164,14 +165,34 @@ fun DataEntry(
                 )
             }
 
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("Title") },
-                singleLine = true,
-                enabled = !isSaving,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    placeholder = { Text("Leave blank or tap Generate to auto-title") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(
+                    onClick = { title = generateDefaultTitle() },
+                    enabled = !isSaving,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Generate")
+                }
+            }
 
             OutlinedTextField(
                 value = genreInput,
@@ -253,7 +274,8 @@ fun DataEntry(
                         isSaving = true
                         errorMessage = null
 
-                        val documentTitle = normalizeUnicodeText(title)
+                        val titleToUse = title.ifBlank { generateDefaultTitle() }
+                        val documentTitle = normalizeUnicodeText(titleToUse)
                         val genreList = parseTagList(genreInput)
                         val artistList = parseTagList(artistInput)
                         val parodyList = parseTagList(parodyInput)

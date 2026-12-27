@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -83,7 +84,8 @@ fun ImageCheck(
         coroutineScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    val documentTitle = normalizeUnicodeText(titleToUse)
+                    val rawTitle = titleToUse.ifBlank { generateDefaultTitle() }
+                    val documentTitle = normalizeUnicodeText(rawTitle)
                     val imagePath = saveBitmapToGallery(context.applicationContext, bitmap, documentTitle)
                     val thumbPath = generateAndSaveThumbnail(context.applicationContext, bitmap, documentTitle)
                     val vectorCopy = embedding?.copyOf()
@@ -351,15 +353,35 @@ fun ImageCheck(
             title = { Text("Enter Title for Quick Add") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("No title found for this image. Please enter a title:")
-                    OutlinedTextField(
-                        value = quickAddTitleInput,
-                        onValueChange = { quickAddTitleInput = it },
-                        label = { Text("Title") },
-                        singleLine = true,
-                        enabled = !isSaving,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Text("No title found for this image. Enter a title or tap Generate:")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = quickAddTitleInput,
+                            onValueChange = { quickAddTitleInput = it },
+                            label = { Text("Title") },
+                            placeholder = { Text("Auto-title if blank") },
+                            singleLine = true,
+                            enabled = !isSaving,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { quickAddTitleInput = generateDefaultTitle() },
+                            enabled = !isSaving,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Generate")
+                        }
+                    }
                 }
             },
             confirmButton = {

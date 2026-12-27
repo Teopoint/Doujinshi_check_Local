@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -98,6 +99,7 @@ fun Gallery(
     var selectedGenreFilter by remember { mutableStateOf<String?>(null) }
     var selectedArtistFilter by remember { mutableStateOf<String?>(null) }
     var selectedParodyFilter by remember { mutableStateOf<String?>(null) }
+    var selectedTitleStatusFilter by remember { mutableStateOf<String?>(null) }
 
     var galleryItems by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
     var uniqueGenres by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -121,7 +123,7 @@ fun Gallery(
         }
     }
 
-    LaunchedEffect(galleryFolder, refreshTrigger, sortOrder, selectedGenreFilter, selectedArtistFilter, selectedParodyFilter) {
+    LaunchedEffect(galleryFolder, refreshTrigger, sortOrder, selectedGenreFilter, selectedArtistFilter, selectedParodyFilter, selectedTitleStatusFilter) {
         val items = withContext(Dispatchers.IO) {
             val files = galleryFolder.listFiles { file ->
                 file.isFile && (file.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp"))
@@ -152,7 +154,13 @@ fun Gallery(
                 "" -> doc == null || doc.parody.isEmpty()
                 else -> doc != null && doc.parody.contains(selectedParodyFilter)
             }
-            genreMatch && artistMatch && parodyMatch
+            val titleStatusMatch = when (selectedTitleStatusFilter) {
+                null -> true
+                "UNTITLED" -> isGeneratedOrEmptyTitle(doc?.title)
+                "NAMED" -> !isGeneratedOrEmptyTitle(doc?.title)
+                else -> true
+            }
+            genreMatch && artistMatch && parodyMatch && titleStatusMatch
         }
 
         val sorted = when (sortOrder) {
@@ -340,6 +348,28 @@ fun Gallery(
                         )
 
                         FilterDropdown(
+                            label = "Title Status",
+                            selectedOption = selectedTitleStatusFilter,
+                            options = listOf(null, "UNTITLED", "NAMED"),
+                            optionLabel = { opt ->
+                                when (opt) {
+                                    null -> "Title: All"
+                                    "UNTITLED" -> "Title: Needs Title"
+                                    "NAMED" -> "Title: Named"
+                                    else -> "Title: All"
+                                }
+                            },
+                            onOptionSelected = { selectedTitleStatusFilter = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterDropdown(
                             label = "Genre",
                             selectedOption = selectedGenreFilter,
                             options = listOf<String?>(null, "") + uniqueGenres,
@@ -353,13 +383,7 @@ fun Gallery(
                             onOptionSelected = { selectedGenreFilter = it },
                             modifier = Modifier.weight(1f)
                         )
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         FilterDropdown(
                             label = "Artist",
                             selectedOption = selectedArtistFilter,
@@ -473,6 +497,32 @@ fun Gallery(
                                         style = MaterialTheme.typography.labelSmall,
                                         modifier = Modifier.padding(4.dp)
                                     )
+                                }
+
+                                if (isGeneratedOrEmptyTitle(item.document?.title)) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.95f),
+                                        shape = RoundedCornerShape(topStart = 8.dp, bottomEnd = 8.dp),
+                                        modifier = Modifier.align(Alignment.TopStart)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(12.dp),
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                            Text(
+                                                text = "Needs Title",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -650,6 +700,14 @@ private fun EditEntryDialog(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("Title") },
+                    supportingText = {
+                        if (isGeneratedOrEmptyTitle(title)) {
+                            Text(
+                                text = "Generated placeholder title. Enter proper title above.",
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    },
                     singleLine = true,
                     enabled = !isBusy,
                     modifier = Modifier.fillMaxWidth()
